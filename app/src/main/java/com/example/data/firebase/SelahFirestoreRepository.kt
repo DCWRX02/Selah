@@ -3,9 +3,14 @@ package com.example.data.firebase
 import android.content.Context
 import com.example.R
 import com.example.data.model.BibleTranslation
+import com.example.data.model.ContrastBackingStyle
+import com.example.data.model.CycleInterval
 import com.example.data.model.DailyPairing
 import com.example.data.model.MotionStyle
 import com.example.data.model.UserSettings
+import com.example.data.model.VerseFontStyle
+import com.example.data.model.VerseTextColor
+import com.example.data.model.VerseVerticalAlignment
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
 import com.google.firebase.Firebase
@@ -122,6 +127,14 @@ class SelahFirestoreRepository(
                     "autoRotateEnabled" to true,
                     "showReflectionOnWallpaper" to false,
                     "lastRotationDate" to "",
+                    "cycleInterval" to CycleInterval.DAILY.name,
+                    "fontStyle" to VerseFontStyle.SERIF.name,
+                    "autoFontStyle" to true,
+                    "fontScale" to 1.0,
+                    "textColorId" to VerseTextColor.WARM_IVORY.name,
+                    "autoTextColor" to true,
+                    "contrastBacking" to ContrastBackingStyle.SHADOW.name,
+                    "verticalAlignment" to VerseVerticalAlignment.CENTER.name,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -150,7 +163,15 @@ class SelahFirestoreRepository(
         calendarContextEnabled: Boolean,
         autoRotateEnabled: Boolean,
         showReflectionOnWallpaper: Boolean,
-        lastRotationDate: String
+        lastRotationDate: String,
+        cycleInterval: CycleInterval = CycleInterval.DAILY,
+        fontStyle: VerseFontStyle = VerseFontStyle.SERIF,
+        autoFontStyle: Boolean = true,
+        fontScale: Double = 1.0,
+        textColor: VerseTextColor = VerseTextColor.WARM_IVORY,
+        autoTextColor: Boolean = true,
+        contrastBacking: ContrastBackingStyle = ContrastBackingStyle.SHADOW,
+        verticalAlignment: VerseVerticalAlignment = VerseVerticalAlignment.CENTER
     ): Result<Unit> {
         val docPath = "users/$userId"
         return try {
@@ -158,6 +179,7 @@ class SelahFirestoreRepository(
             val docRef = db.collection("users").document(uid)
             val sanitizedFeelings = currentFeelings.map { it.trim().take(40) }.filter { it.isNotEmpty() }.take(12)
             val sanitizedInterests = interests.map { it.trim().take(40) }.filter { it.isNotEmpty() }.take(12)
+            val clampedScale = fontScale.coerceIn(0.75, 1.40)
             val updateMap = mapOf(
                 "displayName" to displayName.trim().take(80),
                 "rotationHour" to rotationHour.coerceIn(0, 23).toLong(),
@@ -172,6 +194,14 @@ class SelahFirestoreRepository(
                 "autoRotateEnabled" to autoRotateEnabled,
                 "showReflectionOnWallpaper" to showReflectionOnWallpaper,
                 "lastRotationDate" to lastRotationDate.trim().take(20),
+                "cycleInterval" to cycleInterval.name,
+                "fontStyle" to fontStyle.name,
+                "autoFontStyle" to autoFontStyle,
+                "fontScale" to clampedScale,
+                "textColorId" to textColor.name,
+                "autoTextColor" to autoTextColor,
+                "contrastBacking" to contrastBacking.name,
+                "verticalAlignment" to verticalAlignment.name,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             val snapshot = docRef.get().await()
@@ -182,6 +212,65 @@ class SelahFirestoreRepository(
                     "userId" to uid,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
+                docRef.set(createMap).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTypographySettings(
+        userId: String,
+        displayName: String,
+        fontStyle: VerseFontStyle,
+        autoFontStyle: Boolean,
+        fontScale: Double,
+        textColor: VerseTextColor,
+        autoTextColor: Boolean,
+        contrastBacking: ContrastBackingStyle,
+        verticalAlignment: VerseVerticalAlignment
+    ): Result<Unit> {
+        val docPath = "users/$userId"
+        return try {
+            val uid = requireAuthenticatedUid(userId)
+            val docRef = db.collection("users").document(uid)
+            val clampedScale = fontScale.coerceIn(0.75, 1.40)
+            val updateMap = mapOf(
+                "fontStyle" to fontStyle.name,
+                "autoFontStyle" to autoFontStyle,
+                "fontScale" to clampedScale,
+                "textColorId" to textColor.name,
+                "autoTextColor" to autoTextColor,
+                "contrastBacking" to contrastBacking.name,
+                "verticalAlignment" to verticalAlignment.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val snapshot = docRef.get().await()
+            if (snapshot.exists()) {
+                docRef.update(updateMap).await()
+            } else {
+                val createMap = mapOf(
+                    "userId" to uid,
+                    "displayName" to displayName.trim().take(80),
+                    "rotationHour" to 7L,
+                    "rotationMinute" to 0L,
+                    "translation" to BibleTranslation.NIV.code,
+                    "currentFeelings" to listOf("Hopeful", "Seeking clarity"),
+                    "challenges" to "",
+                    "plans" to "",
+                    "interests" to listOf("Peace", "Wisdom"),
+                    "recentInteractions" to "",
+                    "calendarContextEnabled" to false,
+                    "autoRotateEnabled" to true,
+                    "showReflectionOnWallpaper" to false,
+                    "lastRotationDate" to "",
+                    "cycleInterval" to CycleInterval.DAILY.name,
+                    "createdAt" to FieldValue.serverTimestamp()
+                ) + updateMap
                 docRef.set(createMap).await()
             }
             Result.success(Unit)

@@ -66,8 +66,57 @@ service cloud.firestore {
         'CEDAR_SAGE',
         'DESERT_TERRACOTTA',
         'ETHEREAL_LAVENDER',
-        'OBSIDIAN_BRONZE'
+        'OBSIDIAN_BRONZE',
+        'MORNING_SKY'
       ];
+    }
+
+    function isValidCycleInterval(value) {
+      return value is string && value in [
+        'DAILY',
+        'EVERY_1_HOUR',
+        'EVERY_3_HOURS',
+        'EVERY_6_HOURS',
+        'EVERY_12_HOURS',
+        'ON_UNLOCK'
+      ];
+    }
+
+    function isValidFontStyle(value) {
+      return value is string && value in [
+        'SERIF',
+        'SANS_SERIF',
+        'SCRIPT',
+        'MODERN_BOLD',
+        'CLASSIC_DISPLAY'
+      ];
+    }
+
+    function isValidTextColorId(value) {
+      return value is string && value in [
+        'WARM_IVORY',
+        'PURE_WHITE',
+        'SUNLIT_GOLD',
+        'SOFT_SKY',
+        'SAGE_MIST',
+        'ROSE_QUARTZ',
+        'DEEP_NAVY',
+        'CHARCOAL_INK'
+      ];
+    }
+
+    function isValidContrastBacking(value) {
+      return value is string && value in [
+        'SHADOW',
+        'SOFT_SCRIM',
+        'PILL_HALO',
+        'LIGHT_FROST',
+        'NONE'
+      ];
+    }
+
+    function isValidVerticalAlignment(value) {
+      return value is string && value in ['TOP', 'CENTER', 'BOTTOM'];
     }
 
     function isValidUserSettings(data, userId) {
@@ -104,6 +153,14 @@ service cloud.firestore {
         'autoRotateEnabled',
         'showReflectionOnWallpaper',
         'lastRotationDate',
+        'cycleInterval',
+        'fontStyle',
+        'autoFontStyle',
+        'fontScale',
+        'textColorId',
+        'autoTextColor',
+        'contrastBacking',
+        'verticalAlignment',
         'createdAt',
         'updatedAt'
       ]) &&
@@ -121,6 +178,14 @@ service cloud.firestore {
       data.autoRotateEnabled is bool &&
       data.showReflectionOnWallpaper is bool &&
       data.lastRotationDate is string && data.lastRotationDate.size() <= 20 &&
+      (!('cycleInterval' in data) || isValidCycleInterval(data.cycleInterval)) &&
+      (!('fontStyle' in data) || isValidFontStyle(data.fontStyle)) &&
+      (!('autoFontStyle' in data) || data.autoFontStyle is bool) &&
+      (!('fontScale' in data) || (data.fontScale is number && data.fontScale >= 0.75 && data.fontScale <= 1.40)) &&
+      (!('textColorId' in data) || isValidTextColorId(data.textColorId)) &&
+      (!('autoTextColor' in data) || data.autoTextColor is bool) &&
+      (!('contrastBacking' in data) || isValidContrastBacking(data.contrastBacking)) &&
+      (!('verticalAlignment' in data) || isValidVerticalAlignment(data.verticalAlignment)) &&
       data.createdAt is timestamp && data.createdAt <= request.time &&
       data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -191,7 +256,7 @@ service cloud.firestore {
                        isValidUserSettings(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt && (
-                         // Action: Update schedule, personal context, or display settings
+                         // Action: Update schedule, personal context, or typography/display settings
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'displayName',
                            'rotationHour',
@@ -206,6 +271,14 @@ service cloud.firestore {
                            'autoRotateEnabled',
                            'showReflectionOnWallpaper',
                            'lastRotationDate',
+                           'cycleInterval',
+                           'fontStyle',
+                           'autoFontStyle',
+                           'fontScale',
+                           'textColorId',
+                           'autoTextColor',
+                           'contrastBacking',
+                           'verticalAlignment',
                            'updatedAt'
                          ])
                        );

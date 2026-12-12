@@ -4,8 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.annotation.DrawableRes
+import androidx.annotation.FontRes
 import androidx.annotation.Keep
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import com.example.R
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
@@ -79,7 +83,8 @@ enum class WallpaperPalette(
     val topColorHex: Long,
     val midColorHex: Long,
     val bottomColorHex: Long,
-    val accentHex: Long
+    val accentHex: Long,
+    val isBright: Boolean = false
 ) {
     DAWN_GOLD(
         displayName = "Dawn Gold",
@@ -122,6 +127,14 @@ enum class WallpaperPalette(
         midColorHex = 0xFF29211B,
         bottomColorHex = 0xFF08090D,
         accentHex = 0xFFE6BE78
+    ),
+    MORNING_SKY(
+        displayName = "Morning Sky",
+        topColorHex = 0xFF9AC8EB,
+        midColorHex = 0xFFE5EFF7,
+        bottomColorHex = 0xFFF3E7D2,
+        accentHex = 0xFF1B4978,
+        isBright = true
     );
 
     val topColor: Color get() = Color(topColorHex)
@@ -148,6 +161,101 @@ enum class BibleTranslation(val code: String, val fullName: String) {
     }
 }
 
+enum class CycleInterval(
+    val displayName: String,
+    val shortLabel: String,
+    val intervalHours: Int?
+) {
+    DAILY("Once a day (set time)", "Daily", null),
+    EVERY_1_HOUR("Every 1 hour", "Every 1h", 1),
+    EVERY_3_HOURS("Every 3 hours", "Every 3h", 3),
+    EVERY_6_HOURS("Every 6 hours", "Every 6h", 6),
+    EVERY_12_HOURS("Every 12 hours", "Every 12h", 12),
+    ON_UNLOCK("Every screen unlock", "On unlock", null);
+
+    val intervalMillis: Long?
+        get() = intervalHours?.let { it * 60L * 60L * 1000L }
+
+    companion object {
+        fun fromRaw(raw: String?): CycleInterval =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: DAILY
+    }
+}
+
+enum class VerseFontStyle(
+    val displayName: String,
+    val sampleTag: String,
+    @FontRes val fontRes: Int,
+    val isBold: Boolean = false
+) {
+    SERIF("Classic Serif", "Timeless editorial", R.font.cormorant_garamond, isBold = false),
+    SANS_SERIF("Clean Sans", "Crisp modern", R.font.plus_jakarta_sans, isBold = false),
+    SCRIPT("Handwritten", "Graceful script", R.font.dancing_script, isBold = false),
+    MODERN_BOLD("Modern Bold", "Strong impact", R.font.montserrat, isBold = true),
+    CLASSIC_DISPLAY("Classic Display", "Monumental caps", R.font.cinzel, isBold = false);
+
+    fun toComposeFontFamily(): FontFamily = FontFamily(
+        Font(fontRes, if (isBold) FontWeight.Bold else FontWeight.Normal)
+    )
+
+    companion object {
+        fun fromRaw(raw: String?): VerseFontStyle =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SERIF
+    }
+}
+
+enum class VerseTextColor(
+    val displayName: String,
+    val colorHex: Long,
+    val isDarkInk: Boolean = false
+) {
+    WARM_IVORY("Warm Ivory", 0xFFFAF6EE),
+    PURE_WHITE("Pure White", 0xFFFFFFFF),
+    SUNLIT_GOLD("Sunlit Gold", 0xFFF5D88E),
+    SOFT_SKY("Soft Sky", 0xFFD9EBFF),
+    SAGE_MIST("Sage Mist", 0xFFD7EFE0),
+    ROSE_QUARTZ("Rose Quartz", 0xFFF9DCE2),
+    DEEP_NAVY("Deep Navy", 0xFF13223D, isDarkInk = true),
+    CHARCOAL_INK("Charcoal Ink", 0xFF151922, isDarkInk = true);
+
+    val color: Color get() = Color(colorHex)
+
+    companion object {
+        fun fromRaw(raw: String?): VerseTextColor =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: WARM_IVORY
+    }
+}
+
+enum class ContrastBackingStyle(
+    val displayName: String,
+    val subtitle: String
+) {
+    SHADOW("Drop Shadow", "Crisp shadow over moving scenes"),
+    SOFT_SCRIM("Frosted Card", "Translucent dark glass panel"),
+    PILL_HALO("Soft Vignette", "Subtle dark glow behind text"),
+    LIGHT_FROST("Light Glass", "Warm parchment panel for dark ink"),
+    NONE("Clean Minimal", "No extra backing");
+
+    companion object {
+        fun fromRaw(raw: String?): ContrastBackingStyle =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SHADOW
+    }
+}
+
+enum class VerseVerticalAlignment(
+    val displayName: String,
+    val subtitle: String
+) {
+    TOP("Top", "Leaves lower dock & apps clear"),
+    CENTER("Center", "Balanced sanctuary layout"),
+    BOTTOM("Bottom", "Clears top clock & weather widgets");
+
+    companion object {
+        fun fromRaw(raw: String?): VerseVerticalAlignment =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CENTER
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class UserSettings(
@@ -166,9 +274,24 @@ data class UserSettings(
     val autoRotateEnabled: Boolean = true,
     val showReflectionOnWallpaper: Boolean = false,
     val lastRotationDate: String = "",
+    val cycleInterval: String = CycleInterval.DAILY.name,
+    val fontStyle: String = VerseFontStyle.SERIF.name,
+    val autoFontStyle: Boolean = true,
+    val fontScale: Double = 1.0,
+    val textColorId: String = VerseTextColor.WARM_IVORY.name,
+    val autoTextColor: Boolean = true,
+    val contrastBacking: String = ContrastBackingStyle.SHADOW.name,
+    val verticalAlignment: String = VerseVerticalAlignment.CENTER.name,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val cycleIntervalEnum: CycleInterval get() = CycleInterval.fromRaw(cycleInterval)
+    val fontStyleEnum: VerseFontStyle get() = VerseFontStyle.fromRaw(fontStyle)
+    val fontScaleClamped: Float get() = fontScale.toFloat().coerceIn(0.75f, 1.40f)
+    val textColorEnum: VerseTextColor get() = VerseTextColor.fromRaw(textColorId)
+    val contrastBackingEnum: ContrastBackingStyle get() = ContrastBackingStyle.fromRaw(contrastBacking)
+    val verticalAlignmentEnum: VerseVerticalAlignment get() = VerseVerticalAlignment.fromRaw(verticalAlignment)
+
     fun formattedScheduleTime(): String {
         val h24 = rotationHour.toInt().coerceIn(0, 23)
         val m = rotationMinute.toInt().coerceIn(0, 59)
@@ -179,6 +302,15 @@ data class UserSettings(
             else -> h24
         }
         return String.format(Locale.US, "%d:%02d %s", h12, m, period)
+    }
+
+    fun formattedScheduleBadge(): String {
+        if (!autoRotateEnabled) return "Manual Rotation"
+        return when (val interval = cycleIntervalEnum) {
+            CycleInterval.DAILY -> "Daily · ${formattedScheduleTime()}"
+            CycleInterval.ON_UNLOCK -> "Cycles · On Unlock"
+            else -> "Cycles · ${interval.shortLabel}"
+        }
     }
 
     fun hasPersonalSignals(): Boolean {
@@ -228,8 +360,212 @@ data class ActiveWallpaperSnapshot(
     val palette: WallpaperPalette,
     val showReflection: Boolean,
     val scheduleLabel: String,
-    val scheduledDate: String
-)
+    val scheduledDate: String,
+    val fontStyle: VerseFontStyle = VerseFontStyle.SERIF,
+    val autoFontStyle: Boolean = true,
+    val fontScale: Float = 1.0f,
+    val textColor: VerseTextColor = VerseTextColor.WARM_IVORY,
+    val autoTextColor: Boolean = true,
+    val contrastBacking: ContrastBackingStyle = ContrastBackingStyle.SHADOW,
+    val verticalAlignment: VerseVerticalAlignment = VerseVerticalAlignment.CENTER
+) {
+    fun resolvedTypography(): ResolvedTypographyStyle = WallpaperStyleMatcher.resolve(
+        scene = scene,
+        motion = motion,
+        palette = palette,
+        autoFontStyle = autoFontStyle,
+        manualFontStyle = fontStyle,
+        autoTextColor = autoTextColor,
+        manualTextColor = textColor,
+        contrastBacking = contrastBacking
+    )
+}
+
+data class ResolvedTypographyStyle(
+    val fontStyle: VerseFontStyle,
+    val textColor: VerseTextColor,
+    val shadowColorHex: Long,
+    val referenceColorHex: Long,
+    val noteColorHex: Long,
+    val ruleColorHex: Long,
+    val isDarkInk: Boolean
+) {
+    val shadowColor: Color get() = Color(shadowColorHex)
+    val referenceColor: Color get() = Color(referenceColorHex)
+    val noteColor: Color get() = Color(noteColorHex)
+    val ruleColor: Color get() = Color(ruleColorHex)
+}
+
+/**
+ * Matches complementary typography and high-contrast text + drop-shadow color schemes
+ * to the active wallpaper's scene mood, motion style, color palette, and contrast backing.
+ */
+object WallpaperStyleMatcher {
+
+    fun recommendedFont(
+        scene: WallpaperScene,
+        motion: MotionStyle,
+        palette: WallpaperPalette
+    ): VerseFontStyle {
+        return when (scene) {
+            WallpaperScene.GOLDEN_VALLEY -> VerseFontStyle.SERIF
+            WallpaperScene.CEDAR_DAWN -> if (motion == MotionStyle.WIND_PETALS || motion == MotionStyle.MORNING_MIST) {
+                VerseFontStyle.SCRIPT
+            } else {
+                VerseFontStyle.SERIF
+            }
+            WallpaperScene.OLIVE_HILLS -> if (motion == MotionStyle.STILL_WATERS || motion == MotionStyle.WIND_PETALS) {
+                VerseFontStyle.SCRIPT
+            } else {
+                VerseFontStyle.SERIF
+            }
+            WallpaperScene.STARLIT_SEA -> if (palette == WallpaperPalette.MIDNIGHT_SAPPHIRE || palette == WallpaperPalette.OBSIDIAN_BRONZE) {
+                VerseFontStyle.CLASSIC_DISPLAY
+            } else {
+                VerseFontStyle.SERIF
+            }
+            WallpaperScene.CELESTIAL_AURORA -> if (motion == MotionStyle.CELESTIAL_STARS) {
+                VerseFontStyle.MODERN_BOLD
+            } else {
+                VerseFontStyle.SANS_SERIF
+            }
+            WallpaperScene.SACRED_HORIZON -> if (palette.isBright || palette == WallpaperPalette.DAWN_GOLD) {
+                VerseFontStyle.MODERN_BOLD
+            } else {
+                VerseFontStyle.SANS_SERIF
+            }
+        }
+    }
+
+    fun recommendedTextColor(
+        scene: WallpaperScene,
+        palette: WallpaperPalette,
+        contrastBacking: ContrastBackingStyle
+    ): VerseTextColor {
+        // Respect opaque/tinted backing cards so Auto mode always preserves crisp contrast
+        if (contrastBacking == ContrastBackingStyle.LIGHT_FROST) {
+            return if (palette == WallpaperPalette.MIDNIGHT_SAPPHIRE || palette == WallpaperPalette.MORNING_SKY) {
+                VerseTextColor.DEEP_NAVY
+            } else {
+                VerseTextColor.CHARCOAL_INK
+            }
+        }
+        val usesDarkBacking = contrastBacking == ContrastBackingStyle.SOFT_SCRIM ||
+            contrastBacking == ContrastBackingStyle.PILL_HALO
+
+        if (palette.isBright && !usesDarkBacking) {
+            return when (scene) {
+                WallpaperScene.SACRED_HORIZON,
+                WallpaperScene.STARLIT_SEA,
+                WallpaperScene.CELESTIAL_AURORA -> VerseTextColor.DEEP_NAVY
+                WallpaperScene.GOLDEN_VALLEY,
+                WallpaperScene.CEDAR_DAWN,
+                WallpaperScene.OLIVE_HILLS -> VerseTextColor.CHARCOAL_INK
+            }
+        }
+
+        return when (palette) {
+            WallpaperPalette.MIDNIGHT_SAPPHIRE -> when (scene) {
+                WallpaperScene.CELESTIAL_AURORA -> VerseTextColor.SOFT_SKY
+                WallpaperScene.STARLIT_SEA -> VerseTextColor.WARM_IVORY
+                else -> VerseTextColor.SUNLIT_GOLD
+            }
+            WallpaperPalette.OBSIDIAN_BRONZE -> when (scene) {
+                WallpaperScene.STARLIT_SEA,
+                WallpaperScene.SACRED_HORIZON,
+                WallpaperScene.CELESTIAL_AURORA -> VerseTextColor.SUNLIT_GOLD
+                else -> VerseTextColor.WARM_IVORY
+            }
+            WallpaperPalette.DAWN_GOLD -> when (scene) {
+                WallpaperScene.STARLIT_SEA,
+                WallpaperScene.SACRED_HORIZON -> VerseTextColor.SUNLIT_GOLD
+                else -> VerseTextColor.WARM_IVORY
+            }
+            WallpaperPalette.CEDAR_SAGE -> when (scene) {
+                WallpaperScene.CELESTIAL_AURORA,
+                WallpaperScene.SACRED_HORIZON -> VerseTextColor.SAGE_MIST
+                else -> VerseTextColor.WARM_IVORY
+            }
+            WallpaperPalette.DESERT_TERRACOTTA -> when (scene) {
+                WallpaperScene.CELESTIAL_AURORA,
+                WallpaperScene.OLIVE_HILLS -> VerseTextColor.ROSE_QUARTZ
+                else -> VerseTextColor.WARM_IVORY
+            }
+            WallpaperPalette.ETHEREAL_LAVENDER -> VerseTextColor.PURE_WHITE
+            WallpaperPalette.MORNING_SKY -> VerseTextColor.WARM_IVORY // When placed on dark scrim/halo
+        }
+    }
+
+    fun resolve(
+        scene: WallpaperScene,
+        motion: MotionStyle,
+        palette: WallpaperPalette,
+        autoFontStyle: Boolean,
+        manualFontStyle: VerseFontStyle,
+        autoTextColor: Boolean,
+        manualTextColor: VerseTextColor,
+        contrastBacking: ContrastBackingStyle
+    ): ResolvedTypographyStyle {
+        val resolvedFont = if (autoFontStyle) {
+            recommendedFont(scene, motion, palette)
+        } else {
+            manualFontStyle
+        }
+        val resolvedColor = if (autoTextColor) {
+            recommendedTextColor(scene, palette, contrastBacking)
+        } else {
+            manualTextColor
+        }
+        val darkInk = resolvedColor.isDarkInk
+
+        val shadowHex = if (darkInk) {
+            // Soft luminous sunlit halo behind crisp dark/navy text on bright daylight or parchment cards
+            0xD8FFFDF8L
+        } else {
+            // Deep atmospheric shadow matched to the wallpaper palette tone
+            when (palette) {
+                WallpaperPalette.MIDNIGHT_SAPPHIRE -> 0xE6020714L
+                WallpaperPalette.OBSIDIAN_BRONZE -> 0xEB04050AL
+                WallpaperPalette.DAWN_GOLD -> 0xE0140A05L
+                WallpaperPalette.CEDAR_SAGE -> 0xE0040E0CL
+                WallpaperPalette.DESERT_TERRACOTTA -> 0xE0160809L
+                WallpaperPalette.ETHEREAL_LAVENDER -> 0xE609061AL
+                WallpaperPalette.MORNING_SKY -> 0xDF0B1B30L
+            }
+        }
+
+        val referenceHex = when {
+            darkInk && contrastBacking == ContrastBackingStyle.LIGHT_FROST -> 0xFF6A4C1EL
+            darkInk && palette.isBright -> palette.accentHex
+            darkInk -> 0xFF283D5EL
+            palette.isBright -> 0xFFF5D88EL
+            else -> palette.accentHex
+        }
+
+        val noteHex = when {
+            darkInk -> 0xDC1F2A3AL
+            else -> (0xDC000000L or (resolvedColor.colorHex and 0x00FFFFFFL))
+        }
+
+        val ruleHex = when {
+            darkInk && contrastBacking == ContrastBackingStyle.LIGHT_FROST -> 0xB88A6423L
+            darkInk && palette.isBright -> (0xC0000000L or (palette.accentHex and 0x00FFFFFFL))
+            darkInk -> 0xB8283D5EL
+            palette.isBright -> 0xCCF5D88EL
+            else -> (0xCC000000L or (palette.accentHex and 0x00FFFFFFL))
+        }
+
+        return ResolvedTypographyStyle(
+            fontStyle = resolvedFont,
+            textColor = resolvedColor,
+            shadowColorHex = shadowHex,
+            referenceColorHex = referenceHex,
+            noteColorHex = noteHex,
+            ruleColorHex = ruleHex,
+            isDarkInk = darkInk
+        )
+    }
+}
 
 object SelahHelpers {
     val FEELING_PRESETS = listOf(

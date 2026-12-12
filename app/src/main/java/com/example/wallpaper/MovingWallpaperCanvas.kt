@@ -158,12 +158,17 @@ fun MovingWallpaperCanvas(
             }
 
             // Atmospheric palette veil for crisp editorial verse legibility
+            val effectiveScrim = when {
+                palette.isBright && drawableRes != null -> (scrimIntensity * 1.32f).coerceIn(0f, 0.86f)
+                palette.isBright -> (scrimIntensity * 0.30f).coerceIn(0f, 0.35f)
+                else -> scrimIntensity
+            }
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        palette.topColor.copy(alpha = (0.78f * scrimIntensity).coerceIn(0f, 0.92f)),
-                        palette.midColor.copy(alpha = (0.58f * scrimIntensity).coerceIn(0f, 0.85f)),
-                        palette.bottomColor.copy(alpha = (0.88f * scrimIntensity).coerceIn(0f, 0.95f))
+                        palette.topColor.copy(alpha = (0.78f * effectiveScrim).coerceIn(0f, 0.92f)),
+                        palette.midColor.copy(alpha = (0.58f * effectiveScrim).coerceIn(0f, 0.85f)),
+                        palette.bottomColor.copy(alpha = (0.88f * effectiveScrim).coerceIn(0f, 0.95f))
                     )
                 )
             )

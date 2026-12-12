@@ -78,10 +78,10 @@ class SelahWidgetProvider : AppWidgetProvider() {
             )
             views.setTextViewText(
                 R.id.widget_schedule_badge,
-                "Daily · ${snapshot.scheduleLabel}"
+                snapshot.scheduleLabel
             )
 
-            // Tapping the widget opens Selah
+            // Tapping the widget opens Rheme
             val openAppIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }

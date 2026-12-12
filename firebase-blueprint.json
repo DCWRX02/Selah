@@ -62,6 +62,43 @@
           "type": "string",
           "description": "ISO local date (YYYY-MM-DD) of the most recent daily rotation."
         },
+        "cycleInterval": {
+          "type": "string",
+          "enum": ["DAILY", "EVERY_1_HOUR", "EVERY_3_HOURS", "EVERY_6_HOURS", "EVERY_12_HOURS", "ON_UNLOCK"],
+          "description": "Automatic background and verse cycling frequency."
+        },
+        "fontStyle": {
+          "type": "string",
+          "enum": ["SERIF", "SANS_SERIF", "SCRIPT", "MODERN_BOLD", "CLASSIC_DISPLAY"],
+          "description": "Curated typography style for the scripture text."
+        },
+        "autoFontStyle": {
+          "type": "boolean",
+          "description": "When true, automatically selects a complementary font style matched to the active wallpaper."
+        },
+        "fontScale": {
+          "type": "number",
+          "description": "Locked relative text scale multiplier between 0.75 and 1.40 persisted across all random cycles."
+        },
+        "textColorId": {
+          "type": "string",
+          "enum": ["WARM_IVORY", "PURE_WHITE", "SUNLIT_GOLD", "SOFT_SKY", "SAGE_MIST", "ROSE_QUARTZ", "DEEP_NAVY", "CHARCOAL_INK"],
+          "description": "Selected scripture text color preset."
+        },
+        "autoTextColor": {
+          "type": "boolean",
+          "description": "When true, automatically chooses a high-contrast text and drop-shadow color scheme matched to the active wallpaper."
+        },
+        "contrastBacking": {
+          "type": "string",
+          "enum": ["SHADOW", "SOFT_SCRIM", "PILL_HALO", "LIGHT_FROST", "NONE"],
+          "description": "Readability backing or shadow style behind scripture text."
+        },
+        "verticalAlignment": {
+          "type": "string",
+          "enum": ["TOP", "CENTER", "BOTTOM"],
+          "description": "Locked vertical placement of scripture on the wallpaper persisted across all random cycles."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -137,7 +174,7 @@
         },
         "paletteId": {
           "type": "string",
-          "enum": ["DAWN_GOLD", "MIDNIGHT_SAPPHIRE", "CEDAR_SAGE", "DESERT_TERRACOTTA", "ETHEREAL_LAVENDER", "OBSIDIAN_BRONZE"],
+          "enum": ["DAWN_GOLD", "MIDNIGHT_SAPPHIRE", "CEDAR_SAGE", "DESERT_TERRACOTTA", "ETHEREAL_LAVENDER", "OBSIDIAN_BRONZE", "MORNING_SKY"],
           "description": "Atmospheric color grading palette."
         },
         "favorite": {

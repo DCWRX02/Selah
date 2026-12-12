@@ -237,7 +237,20 @@ private fun SelahTabContent(
             contentBottomPadding = contentBottomPadding,
             onCraftNewPairing = { viewModel.craftNewTailoredPairing() },
             onToggleFavorite = { viewModel.toggleFavorite(it) },
-            onSaveVisuals = { s, m, p -> viewModel.saveCustomizedVisualPairing(s, m, p) },
+            onSaveCanvasAndTypography = { s, m, p, font, autoFont, scale, color, autoColor, backing, align ->
+                viewModel.saveCanvasAndTypography(
+                    scene = s,
+                    motion = m,
+                    palette = p,
+                    fontStyle = font,
+                    autoFontStyle = autoFont,
+                    fontScale = scale,
+                    textColor = color,
+                    autoTextColor = autoColor,
+                    contrastBacking = backing,
+                    verticalAlignment = align
+                )
+            },
             onNavigateToSchedule = { onNavigateToTab(SelahTab.TAILOR) },
             onDismissError = { viewModel.clearMessages() }
         )
@@ -246,10 +259,11 @@ private fun SelahTabContent(
             uiState = uiState,
             userEmail = userEmail,
             contentBottomPadding = contentBottomPadding,
-            onSavePreferences = { h, min, tr, feelings, chal, plans, interests, inter, cal, autoRot, showRefl, craftNow ->
+            onSavePreferences = { h, min, interval, tr, feelings, chal, plans, interests, inter, cal, autoRot, showRefl, craftNow ->
                 viewModel.savePersonalContextAndSchedule(
                     rotationHour = h,
                     rotationMinute = min,
+                    cycleInterval = interval,
                     translation = tr,
                     currentFeelings = feelings,
                     challenges = chal,

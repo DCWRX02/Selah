@@ -15,10 +15,11 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.ActiveWallpaperStore
+import com.example.data.model.CycleInterval
 import com.example.widget.SelahWidgetProvider
 
 /**
- * Handles scheduled daily wallpaper + verse rotation and restores alarms on device boot.
+ * Handles scheduled daily and multi-hour wallpaper + verse rotations and restores alarms on device boot.
  */
 class DailyRotationReceiver : BroadcastReceiver() {
 
@@ -27,11 +28,12 @@ class DailyRotationReceiver : BroadcastReceiver() {
         val action = intent.action
 
         if (action == Intent.ACTION_BOOT_COMPLETED) {
-            DailyRotationScheduler.scheduleDailyRotation(
+            DailyRotationScheduler.scheduleRotation(
                 context = context,
                 hourOfDay = store.getRotationHour(),
                 minute = store.getRotationMinute(),
-                enabled = store.isAutoRotateEnabled()
+                enabled = store.isAutoRotateEnabled(),
+                cycleInterval = store.getCycleInterval()
             )
             SelahWidgetProvider.refreshAllWidgets(context)
             return
@@ -39,6 +41,8 @@ class DailyRotationReceiver : BroadcastReceiver() {
 
         if (action == DailyRotationScheduler.ACTION_DAILY_ROTATION) {
             if (!store.isAutoRotateEnabled()) return
+            val interval = store.getCycleInterval()
+            if (interval == CycleInterval.ON_UNLOCK) return
 
             val previous = store.getActiveSnapshot()
             val nextSnapshot = OfflineRotationVault.nextUniqueOfflineSnapshot(
@@ -50,21 +54,25 @@ class DailyRotationReceiver : BroadcastReceiver() {
                 previousMotion = previous.motion,
                 previousPalette = previous.palette
             )
-            store.saveSnapshot(nextSnapshot)
+            store.saveSnapshot(nextSnapshot, markRotationNow = true)
             SelahWidgetProvider.refreshAllWidgets(context)
 
-            postDailyNotificationIfAllowed(
-                context = context,
-                reference = nextSnapshot.verseReference,
-                verseText = nextSnapshot.verseText
-            )
+            // Post arrival notification on Daily rotations; keep multi-hour cycles quiet and unobtrusive
+            if (interval == CycleInterval.DAILY) {
+                postDailyNotificationIfAllowed(
+                    context = context,
+                    reference = nextSnapshot.verseReference,
+                    verseText = nextSnapshot.verseText
+                )
+            }
 
-            // Schedule tomorrow's rotation at the same chosen time
-            DailyRotationScheduler.scheduleDailyRotation(
+            // Chain the next scheduled cycle according to the user's chosen interval
+            DailyRotationScheduler.scheduleRotation(
                 context = context,
                 hourOfDay = store.getRotationHour(),
                 minute = store.getRotationMinute(),
-                enabled = true
+                enabled = true,
+                cycleInterval = interval
             )
         }
     }

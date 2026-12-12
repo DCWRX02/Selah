@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,29 +48,30 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.ContrastBackingStyle
 import com.example.data.model.DailyPairing
 import com.example.data.model.MotionStyle
 import com.example.data.model.SelahHelpers
+import com.example.data.model.VerseFontStyle
+import com.example.data.model.VerseTextColor
+import com.example.data.model.VerseVerticalAlignment
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
 import com.example.wallpaper.MovingWallpaperCanvas
@@ -84,12 +84,24 @@ fun TodayScreen(
     contentBottomPadding: PaddingValues,
     onCraftNewPairing: () -> Unit,
     onToggleFavorite: (DailyPairing) -> Unit,
-    onSaveVisuals: (WallpaperScene, MotionStyle, WallpaperPalette) -> Unit,
+    onSaveCanvasAndTypography: (
+        WallpaperScene,
+        MotionStyle,
+        WallpaperPalette,
+        VerseFontStyle,
+        Boolean,
+        Float,
+        VerseTextColor,
+        Boolean,
+        ContrastBackingStyle,
+        VerseVerticalAlignment
+    ) -> Unit,
     onNavigateToSchedule: () -> Unit,
     onDismissError: () -> Unit
 ) {
     val context = LocalContext.current
     val active = uiState.activePairing
+    val settings = uiState.settings
 
     var showCustomizer by remember { mutableStateOf(false) }
     var showReflectionSheet by remember { mutableStateOf(false) }
@@ -97,10 +109,24 @@ fun TodayScreen(
     var previewScene by remember(active?.id) { mutableStateOf(active?.scene ?: WallpaperScene.GOLDEN_VALLEY) }
     var previewMotion by remember(active?.id) { mutableStateOf(active?.motion ?: MotionStyle.GOLDEN_MOTES) }
     var previewPalette by remember(active?.id) { mutableStateOf(active?.palette ?: WallpaperPalette.DAWN_GOLD) }
+    var previewAutoFontStyle by remember(settings.autoFontStyle) { mutableStateOf(settings.autoFontStyle) }
+    var previewFontStyle by remember(settings.fontStyle) { mutableStateOf(settings.fontStyleEnum) }
+    var previewFontScale by remember(settings.fontScale) { mutableFloatStateOf(settings.fontScaleClamped) }
+    var previewAutoTextColor by remember(settings.autoTextColor) { mutableStateOf(settings.autoTextColor) }
+    var previewTextColor by remember(settings.textColorId) { mutableStateOf(settings.textColorEnum) }
+    var previewContrastBacking by remember(settings.contrastBacking) { mutableStateOf(settings.contrastBackingEnum) }
+    var previewVerticalAlignment by remember(settings.verticalAlignment) { mutableStateOf(settings.verticalAlignmentEnum) }
 
     val displayScene = if (showCustomizer) previewScene else (active?.scene ?: WallpaperScene.GOLDEN_VALLEY)
     val displayMotion = if (showCustomizer) previewMotion else (active?.motion ?: MotionStyle.GOLDEN_MOTES)
     val displayPalette = if (showCustomizer) previewPalette else (active?.palette ?: WallpaperPalette.DAWN_GOLD)
+    val displayAutoFontStyle = if (showCustomizer) previewAutoFontStyle else settings.autoFontStyle
+    val displayFontStyle = if (showCustomizer) previewFontStyle else settings.fontStyleEnum
+    val displayFontScale = if (showCustomizer) previewFontScale else settings.fontScaleClamped
+    val displayAutoTextColor = if (showCustomizer) previewAutoTextColor else settings.autoTextColor
+    val displayTextColor = if (showCustomizer) previewTextColor else settings.textColorEnum
+    val displayContrastBacking = if (showCustomizer) previewContrastBacking else settings.contrastBackingEnum
+    val displayVerticalAlignment = if (showCustomizer) previewVerticalAlignment else settings.verticalAlignmentEnum
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Full-bleed HD Moving Wallpaper Live Preview
@@ -146,17 +172,13 @@ fun TodayScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Schedule,
-                            contentDescription = "Daily schedule",
+                            contentDescription = "Cycling schedule",
                             tint = displayPalette.accentColor,
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (uiState.settings.autoRotateEnabled) {
-                                "Daily · ${uiState.settings.formattedScheduleTime()}"
-                            } else {
-                                "Manual Rotation"
-                            },
+                            text = settings.formattedScheduleBadge(),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -215,13 +237,23 @@ fun TodayScreen(
                 }
             }
 
-            // Center Scripture Sanctuary — Long-press opens Google Search in context!
+            // Scripture Sanctuary — mirrors live wallpaper vertical alignment & typography
+            val sanctuaryAlignment = if (active == null) {
+                Alignment.Center
+            } else {
+                when (displayVerticalAlignment) {
+                    VerseVerticalAlignment.TOP -> Alignment.TopCenter
+                    VerseVerticalAlignment.CENTER -> Alignment.Center
+                    VerseVerticalAlignment.BOTTOM -> Alignment.BottomCenter
+                }
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .widthIn(max = 580.dp),
-                contentAlignment = Alignment.Center
+                    .widthIn(max = 580.dp)
+                    .padding(vertical = 8.dp),
+                contentAlignment = sanctuaryAlignment
             ) {
                 if (active == null && (uiState.isLoadingInitial || uiState.isCrafting)) {
                     Column(
@@ -275,16 +307,27 @@ fun TodayScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
                             .clip(MaterialTheme.shapes.extraLarge)
                             .clickable { showReflectionSheet = true }
-                            .padding(horizontal = 16.dp, vertical = 22.dp)
+                            .padding(horizontal = 8.dp, vertical = 12.dp)
                             .testTag("today_verse_block"),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         if (active.contextSummary.isNotBlank()) {
+                            val pillBg = if (displayPalette.isBright) {
+                                Color(0xB813223D)
+                            } else {
+                                displayPalette.accentColor.copy(alpha = 0.16f)
+                            }
+                            val pillText = if (displayPalette.isBright) {
+                                Color(0xFFFAF6EE)
+                            } else {
+                                displayPalette.accentColor
+                            }
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = displayPalette.accentColor.copy(alpha = 0.16f),
+                                color = pillBg,
                                 modifier = Modifier.border(
                                     1.dp,
                                     displayPalette.accentColor.copy(alpha = 0.38f),
@@ -294,71 +337,33 @@ fun TodayScreen(
                                 Text(
                                     text = active.contextSummary.uppercase(),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = displayPalette.accentColor,
+                                    color = pillText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.height(18.dp))
-                        }
-
-                        // Ornamental antique-gold divider
-                        Box(
-                            modifier = Modifier
-                                .width(54.dp)
-                                .height(1.5.dp)
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(
-                                            Color.Transparent,
-                                            displayPalette.accentColor,
-                                            Color.Transparent
-                                        )
-                                    )
-                                )
-                        )
-
-                        Spacer(modifier = Modifier.height(22.dp))
-
-                        val dynamicSize = when {
-                            active.verseText.length > 180 -> 24.sp
-                            active.verseText.length > 110 -> 28.sp
-                            else -> 33.sp
-                        }
-                        Text(
-                            text = "\u201C${active.verseText}\u201D",
-                            style = MaterialTheme.typography.displayMedium.copy(
-                                fontSize = dynamicSize,
-                                lineHeight = dynamicSize * 1.24f
-                            ),
-                            color = Color(0xFFFAF6EE),
-                            textAlign = TextAlign.Center
-                        )
-
-                        Spacer(modifier = Modifier.height(20.dp))
-
-                        Text(
-                            text = "${active.verseReference.uppercase()}  ·  ${active.translation}",
-                            style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.6.sp),
-                            color = displayPalette.accentColor,
-                            textAlign = TextAlign.Center
-                        )
-
-                        if (active.tailoredNote.isNotBlank()) {
                             Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = active.tailoredNote,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
-                                color = Color(0xFFE7DFD0).copy(alpha = 0.88f),
-                                textAlign = TextAlign.Center,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp)
-                            )
                         }
 
-                        Spacer(modifier = Modifier.height(18.dp))
+                        StyledVerseContent(
+                            verseText = active.verseText,
+                            verseReference = active.verseReference,
+                            translation = active.translation,
+                            tailoredNote = active.tailoredNote,
+                            scene = displayScene,
+                            motion = displayMotion,
+                            palette = displayPalette,
+                            autoFontStyle = displayAutoFontStyle,
+                            fontStyle = displayFontStyle,
+                            fontScale = displayFontScale,
+                            autoTextColor = displayAutoTextColor,
+                            textColor = displayTextColor,
+                            contrastBacking = displayContrastBacking,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(16.dp))
 
                         // Direct tappable Read in Context action pill
                         Surface(
@@ -482,6 +487,13 @@ fun TodayScreen(
                                     previewScene = active.scene
                                     previewMotion = active.motion
                                     previewPalette = active.palette
+                                    previewAutoFontStyle = settings.autoFontStyle
+                                    previewFontStyle = settings.fontStyleEnum
+                                    previewFontScale = settings.fontScaleClamped
+                                    previewAutoTextColor = settings.autoTextColor
+                                    previewTextColor = settings.textColorEnum
+                                    previewContrastBacking = settings.contrastBackingEnum
+                                    previewVerticalAlignment = settings.verticalAlignmentEnum
                                     showCustomizer = true
                                 },
                                 modifier = Modifier
@@ -492,7 +504,7 @@ fun TodayScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Palette,
-                                    contentDescription = "Customize moving wallpaper",
+                                    contentDescription = "Customize wallpaper and text",
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
@@ -557,94 +569,47 @@ fun TodayScreen(
         }
     }
 
-    // Visual Customizer Bottom Sheet (live previews directly behind the sheet!)
+    // Wallpaper & Text Customization Studio (live preview inside sheet & behind on canvas)
     if (showCustomizer && active != null) {
-        ModalBottomSheet(
-            onDismissRequest = { showCustomizer = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Text(
-                    text = "HD Moving Canvas Studio",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+        CanvasStudioSheet(
+            active = active,
+            previewScene = previewScene,
+            previewMotion = previewMotion,
+            previewPalette = previewPalette,
+            previewAutoFontStyle = previewAutoFontStyle,
+            previewFontStyle = previewFontStyle,
+            previewFontScale = previewFontScale,
+            previewAutoTextColor = previewAutoTextColor,
+            previewTextColor = previewTextColor,
+            previewContrastBacking = previewContrastBacking,
+            previewVerticalAlignment = previewVerticalAlignment,
+            onSceneChange = { previewScene = it },
+            onMotionChange = { previewMotion = it },
+            onPaletteChange = { previewPalette = it },
+            onAutoFontStyleChange = { previewAutoFontStyle = it },
+            onFontStyleChange = { previewFontStyle = it },
+            onFontScaleChange = { previewFontScale = it },
+            onAutoTextColorChange = { previewAutoTextColor = it },
+            onTextColorChange = { previewTextColor = it },
+            onContrastBackingChange = { previewContrastBacking = it },
+            onVerticalAlignmentChange = { previewVerticalAlignment = it },
+            onApply = {
+                onSaveCanvasAndTypography(
+                    previewScene,
+                    previewMotion,
+                    previewPalette,
+                    previewFontStyle,
+                    previewAutoFontStyle,
+                    previewFontScale,
+                    previewTextColor,
+                    previewAutoTextColor,
+                    previewContrastBacking,
+                    previewVerticalAlignment
                 )
-                Text(
-                    text = "Blend a fresh HD landscape, living motion layer, and atmosphere. Every saved combination remains unique.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Text("Landscape Backdrop", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    WallpaperScene.entries.forEach { scene ->
-                        val selected = previewScene == scene
-                        SelectablePill(
-                            label = scene.displayName,
-                            selected = selected,
-                            onClick = { previewScene = scene }
-                        )
-                    }
-                }
-
-                Text("Living Motion Layer", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MotionStyle.entries.forEach { motion ->
-                        val selected = previewMotion == motion
-                        SelectablePill(
-                            label = motion.displayName,
-                            selected = selected,
-                            onClick = { previewMotion = motion }
-                        )
-                    }
-                }
-
-                Text("Color Atmosphere", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    WallpaperPalette.entries.forEach { palette ->
-                        val selected = previewPalette == palette
-                        SelectablePill(
-                            label = palette.displayName,
-                            selected = selected,
-                            accentDot = palette.accentColor,
-                            onClick = { previewPalette = palette }
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-                Button(
-                    onClick = {
-                        onSaveVisuals(previewScene, previewMotion, previewPalette)
-                        showCustomizer = false
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("apply_custom_visuals_button")
-                ) {
-                    Text("Apply to Live Wallpaper & Widget", style = MaterialTheme.typography.titleMedium)
-                }
-            }
-        }
+                showCustomizer = false
+            },
+            onDismiss = { showCustomizer = false }
+        )
     }
 
     // Reflection & Scripture Context Sheet
@@ -712,42 +677,6 @@ fun TodayScreen(
                     Text("Read Full Chapter on Google", style = MaterialTheme.typography.titleMedium)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SelectablePill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    accentDot: Color? = null
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (accentDot != null) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(accentDot)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-            )
         }
     }
 }

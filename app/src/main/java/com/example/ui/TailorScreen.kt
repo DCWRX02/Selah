@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.CalendarContextReader
 import com.example.data.model.BibleTranslation
+import com.example.data.model.CycleInterval
 import com.example.data.model.SelahHelpers
 import com.example.widget.SelahWidgetProvider
 import java.util.Locale
@@ -84,6 +85,7 @@ fun TailorScreen(
     onSavePreferences: (
         rotationHour: Int,
         rotationMinute: Int,
+        cycleInterval: CycleInterval,
         translation: BibleTranslation,
         currentFeelings: List<String>,
         challenges: String,
@@ -104,6 +106,7 @@ fun TailorScreen(
 
     var rotationHour by remember(s.updatedAt) { mutableIntStateOf(s.rotationHour.toInt()) }
     var rotationMinute by remember(s.updatedAt) { mutableIntStateOf(s.rotationMinute.toInt()) }
+    var cycleInterval by remember(s.updatedAt) { mutableStateOf(s.cycleIntervalEnum) }
     var translation by remember(s.updatedAt) { mutableStateOf(BibleTranslation.fromRaw(s.translation)) }
     var selectedFeelings by remember(s.updatedAt) { mutableStateOf(s.currentFeelings) }
     var challenges by remember(s.updatedAt) { mutableStateOf(s.challenges) }
@@ -362,20 +365,23 @@ fun TailorScreen(
                 }
             }
 
-            // Card 2: Daily Rotation Schedule & Translation
-            SectionCard(title = "Daily Rotation Schedule", subtitle = "Automatically unveils a fresh non-repeating pairing each day") {
+            // Card 2: Rotation Schedule & Cycling Interval
+            SectionCard(
+                title = "Cycling Schedule & Interval",
+                subtitle = "Unveils a fresh non-repeating verse and randomized background automatically"
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Auto-change wallpaper daily",
+                            text = "Auto-cycle wallpaper & verse",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Updates your HD live wallpaper and homescreen widget at your chosen time",
+                            text = "Updates your HD live wallpaper and homescreen widget on your chosen schedule",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -387,70 +393,115 @@ fun TailorScreen(
                     )
                 }
 
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.medium)
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                            MaterialTheme.shapes.medium
-                        )
-                        .clickable { showTimePickerDialog = true }
-                        .testTag("daily_time_picker_row")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                if (autoRotateEnabled) {
+                    Text(
+                        text = "Cycling Frequency",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Daily Rotation Time",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = formatHourMinute(rotationHour, rotationMinute),
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                        CycleInterval.entries.forEach { option ->
+                            val selected = cycleInterval == option
+                            FilterChip(
+                                selected = selected,
+                                onClick = { cycleInterval = option },
+                                label = { Text(option.displayName, style = MaterialTheme.typography.labelMedium) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.testTag("cycle_interval_${option.name.lowercase()}")
                             )
                         }
-                        Text(
-                            text = "Change",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
                     }
-                }
 
-                // Quick time presets
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(
-                        Triple("Dawn 6:00 AM", 6, 0),
-                        Triple("Morning 7:30 AM", 7, 30),
-                        Triple("Noon 12:00 PM", 12, 0),
-                        Triple("Evening 8:30 PM", 20, 30)
-                    ).forEach { (label, h, m) ->
-                        val selected = rotationHour == h && rotationMinute == m
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                rotationHour = h
-                                rotationMinute = m
-                            },
-                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
-                        )
+                    if (cycleInterval == CycleInterval.DAILY) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                    MaterialTheme.shapes.medium
+                                )
+                                .clickable { showTimePickerDialog = true }
+                                .testTag("daily_time_picker_row")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Daily Rotation Time",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = formatHourMinute(rotationHour, rotationMinute),
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = "Change",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        // Quick time presets
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                Triple("Dawn 6:00 AM", 6, 0),
+                                Triple("Morning 7:30 AM", 7, 30),
+                                Triple("Noon 12:00 PM", 12, 0),
+                                Triple("Evening 8:30 PM", 20, 30)
+                            ).forEach { (label, h, m) ->
+                                val selected = rotationHour == h && rotationMinute == m
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        rotationHour = h
+                                        rotationMinute = m
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (cycleInterval == CycleInterval.ON_UNLOCK) {
+                                    "Each time you unlock your phone with Rheme Live Wallpaper active, a new randomized background and scripture appear automatically—with zero background battery drain."
+                                } else {
+                                    "Cycles automatically ${cycleInterval.displayName.lowercase(Locale.US)} using battery-friendly, Doze-respecting Android scheduling, always picking a fresh random background."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
                 }
 
@@ -519,6 +570,7 @@ fun TailorScreen(
                         onSavePreferences(
                             rotationHour,
                             rotationMinute,
+                            cycleInterval,
                             translation,
                             selectedFeelings,
                             challenges,
@@ -558,6 +610,7 @@ fun TailorScreen(
                         onSavePreferences(
                             rotationHour,
                             rotationMinute,
+                            cycleInterval,
                             translation,
                             selectedFeelings,
                             challenges,

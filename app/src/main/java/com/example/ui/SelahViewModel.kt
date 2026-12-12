@@ -10,10 +10,15 @@ import com.example.data.local.ActiveWallpaperStore
 import com.example.data.local.CalendarContextReader
 import com.example.data.local.UpcomingCalendarSignal
 import com.example.data.model.BibleTranslation
+import com.example.data.model.ContrastBackingStyle
+import com.example.data.model.CycleInterval
 import com.example.data.model.DailyPairing
 import com.example.data.model.MotionStyle
 import com.example.data.model.SelahHelpers
 import com.example.data.model.UserSettings
+import com.example.data.model.VerseFontStyle
+import com.example.data.model.VerseTextColor
+import com.example.data.model.VerseVerticalAlignment
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
 import com.example.scheduler.DailyRotationScheduler
@@ -113,14 +118,31 @@ class SelahViewModel(
                 initialValue = StreamState.Loading
             )
 
+    private fun localFallbackSettings(): UserSettings = UserSettings(
+        userId = currentUserId,
+        displayName = defaultDisplayName,
+        rotationHour = localStore.getRotationHour().toLong(),
+        rotationMinute = localStore.getRotationMinute().toLong(),
+        translation = localStore.getPreferredTranslation(),
+        autoRotateEnabled = localStore.isAutoRotateEnabled(),
+        showReflectionOnWallpaper = localStore.getShowReflection(),
+        cycleInterval = localStore.getCycleInterval().name,
+        fontStyle = localStore.getFontStyle().name,
+        autoFontStyle = localStore.isAutoFontStyle(),
+        fontScale = localStore.getFontScale().toDouble(),
+        textColorId = localStore.getTextColor().name,
+        autoTextColor = localStore.isAutoTextColor(),
+        contrastBacking = localStore.getContrastBacking().name,
+        verticalAlignment = localStore.getVerticalAlignment().name
+    )
+
     val uiState: StateFlow<SelahUiState> = combine(
         settingsStream,
         pairingsStream,
         transientState
     ) { settingsRes, pairingsRes, transient ->
         val loading = settingsRes is StreamState.Loading || pairingsRes is StreamState.Loading
-        val settings = (settingsRes as? StreamState.Success)?.data
-            ?: UserSettings(userId = currentUserId, displayName = defaultDisplayName)
+        val settings = (settingsRes as? StreamState.Success)?.data ?: localFallbackSettings()
         val pairings = (pairingsRes as? StreamState.Success)?.data ?: emptyList()
         val active = pairings.firstOrNull { it.active } ?: pairings.firstOrNull()
 
@@ -139,7 +161,7 @@ class SelahViewModel(
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
-        initialValue = SelahUiState()
+        initialValue = SelahUiState(settings = localFallbackSettings())
     )
 
     init {
@@ -165,23 +187,32 @@ class SelahViewModel(
                 if (state.isLoadingInitial) return@collect
 
                 val settings = state.settings
-                // Mirror schedule & seen combination keys for Live Wallpaper, Home Widget, and daily alarm
+                // Mirror schedule, cycling interval, typography & seen keys for Live Wallpaper, Home Widget, and alarms
                 localStore.saveScheduleConfig(
                     hour = settings.rotationHour.toInt(),
                     minute = settings.rotationMinute.toInt(),
                     autoRotateEnabled = settings.autoRotateEnabled,
+                    cycleInterval = settings.cycleIntervalEnum,
                     translation = settings.translation,
                     showReflection = settings.showReflectionOnWallpaper,
                     feelings = settings.currentFeelings,
-                    interests = settings.interests
+                    interests = settings.interests,
+                    fontStyle = settings.fontStyleEnum,
+                    autoFontStyle = settings.autoFontStyle,
+                    fontScale = settings.fontScaleClamped,
+                    textColor = settings.textColorEnum,
+                    autoTextColor = settings.autoTextColor,
+                    contrastBacking = settings.contrastBackingEnum,
+                    verticalAlignment = settings.verticalAlignmentEnum
                 )
                 localStore.syncSeenKeys(state.pairings.map { it.combinationKey })
 
-                DailyRotationScheduler.scheduleDailyRotation(
+                DailyRotationScheduler.scheduleRotation(
                     context = appContext,
                     hourOfDay = settings.rotationHour.toInt(),
                     minute = settings.rotationMinute.toInt(),
-                    enabled = settings.autoRotateEnabled
+                    enabled = settings.autoRotateEnabled,
+                    cycleInterval = settings.cycleIntervalEnum
                 )
 
                 val active = state.activePairing
@@ -190,17 +221,23 @@ class SelahViewModel(
                     SelahWidgetProvider.refreshAllWidgets(appContext)
                 }
 
-                // Trigger initial craft or due daily scheduled craft once per session
+                // Trigger initial craft or due scheduled craft once per session
                 if (!hasTriggeredInitialBootstrap && !state.isCrafting) {
                     val today = SelahHelpers.todayIsoDate()
+                    val interval = settings.cycleIntervalEnum
+                    val intervalMs = interval.intervalMillis
+                    val elapsedSinceLastMs = System.currentTimeMillis() - localStore.getLastRotationMillis()
                     val shouldAutoCraft = when {
                         state.pairings.isEmpty() -> true
-                        settings.autoRotateEnabled &&
+                        !settings.autoRotateEnabled -> false
+                        interval == CycleInterval.DAILY ->
                             settings.lastRotationDate != today &&
-                            isPastScheduledTimeToday(
-                                settings.rotationHour.toInt(),
-                                settings.rotationMinute.toInt()
-                            ) -> true
+                                isPastScheduledTimeToday(
+                                    settings.rotationHour.toInt(),
+                                    settings.rotationMinute.toInt()
+                                )
+                        intervalMs != null ->
+                            localStore.getLastRotationMillis() > 0L && elapsedSinceLastMs >= intervalMs
                         else -> false
                     }
                     hasTriggeredInitialBootstrap = true
@@ -269,6 +306,7 @@ class SelahViewModel(
 
                 saveResult.onSuccess { saved ->
                     localStore.saveActivePairing(saved, settings)
+                    localStore.markRotationTimestamp()
                     SelahWidgetProvider.refreshAllWidgets(appContext)
 
                     if (markAsDailyRotation) {
@@ -286,7 +324,15 @@ class SelahViewModel(
                             calendarContextEnabled = settings.calendarContextEnabled,
                             autoRotateEnabled = settings.autoRotateEnabled,
                             showReflectionOnWallpaper = settings.showReflectionOnWallpaper,
-                            lastRotationDate = SelahHelpers.todayIsoDate()
+                            lastRotationDate = SelahHelpers.todayIsoDate(),
+                            cycleInterval = settings.cycleIntervalEnum,
+                            fontStyle = settings.fontStyleEnum,
+                            autoFontStyle = settings.autoFontStyle,
+                            fontScale = settings.fontScale,
+                            textColor = settings.textColorEnum,
+                            autoTextColor = settings.autoTextColor,
+                            contrastBacking = settings.contrastBackingEnum,
+                            verticalAlignment = settings.verticalAlignmentEnum
                         )
                     }
                     _transientState.update {
@@ -326,23 +372,28 @@ class SelahViewModel(
     }
 
     /**
-     * Applies a newly customized moving wallpaper atmosphere (scene, motion, palette)
-     * paired with the active verse, enforcing the non-repeating combination rule.
+     * Applies customized moving wallpaper visuals (scene, motion, palette — enforcing uniqueness)
+     * together with typography, color, contrast backing, and vertical alignment settings.
      */
-    fun saveCustomizedVisualPairing(
+    fun saveCanvasAndTypography(
         scene: WallpaperScene,
         motion: MotionStyle,
-        palette: WallpaperPalette
+        palette: WallpaperPalette,
+        fontStyle: VerseFontStyle,
+        autoFontStyle: Boolean,
+        fontScale: Float,
+        textColor: VerseTextColor,
+        autoTextColor: Boolean,
+        contrastBacking: ContrastBackingStyle,
+        verticalAlignment: VerseVerticalAlignment
     ) {
         val current = uiState.value.activePairing ?: return
+        val clampedScale = fontScale.coerceIn(0.75f, 1.40f)
         val newKey = SelahHelpers.buildCombinationKey(current.verseReference, scene, motion, palette)
         val seenKeys = uiState.value.pairings.map { it.combinationKey }.toSet()
+        val canvasChanged = newKey != current.combinationKey
 
-        if (newKey == current.combinationKey) {
-            _transientState.update { it.copy(statusMessage = "Already using this visual style.") }
-            return
-        }
-        if (newKey in seenKeys) {
+        if (canvasChanged && newKey in seenKeys) {
             _transientState.update {
                 it.copy(errorMessage = "That verse and wallpaper combination has already been used—pick another style so every pairing stays unique.")
             }
@@ -350,35 +401,72 @@ class SelahViewModel(
         }
 
         viewModelScope.launch {
-            val activeIds = uiState.value.pairings.filter { it.active }.map { it.id }
-            val updatedPairing = current.copy(
-                id = "",
-                combinationKey = newKey,
-                sceneId = scene.name,
-                motionStyle = motion.name,
-                paletteId = palette.name,
-                active = true,
-                scheduledDate = SelahHelpers.todayIsoDate()
+            localStore.saveTypographyConfig(
+                fontStyle = fontStyle,
+                autoFontStyle = autoFontStyle,
+                fontScale = clampedScale,
+                textColor = textColor,
+                autoTextColor = autoTextColor,
+                contrastBacking = contrastBacking,
+                verticalAlignment = verticalAlignment
             )
-            repository.saveNewActivePairing(currentUserId, updatedPairing, activeIds)
-                .onSuccess { saved ->
-                    localStore.saveActivePairing(saved, uiState.value.settings)
-                    SelahWidgetProvider.refreshAllWidgets(appContext)
+
+            val displayName = uiState.value.settings.displayName.ifBlank { defaultDisplayName }
+            val typoRes = repository.updateTypographySettings(
+                userId = currentUserId,
+                displayName = displayName,
+                fontStyle = fontStyle,
+                autoFontStyle = autoFontStyle,
+                fontScale = clampedScale.toDouble(),
+                textColor = textColor,
+                autoTextColor = autoTextColor,
+                contrastBacking = contrastBacking,
+                verticalAlignment = verticalAlignment
+            )
+
+            if (canvasChanged) {
+                val activeIds = uiState.value.pairings.filter { it.active }.map { it.id }
+                val updatedPairing = current.copy(
+                    id = "",
+                    combinationKey = newKey,
+                    sceneId = scene.name,
+                    motionStyle = motion.name,
+                    paletteId = palette.name,
+                    active = true,
+                    scheduledDate = SelahHelpers.todayIsoDate()
+                )
+                repository.saveNewActivePairing(currentUserId, updatedPairing, activeIds)
+                    .onSuccess { saved ->
+                        localStore.saveActivePairing(saved, uiState.value.settings)
+                        SelahWidgetProvider.refreshAllWidgets(appContext)
+                        _transientState.update {
+                            it.copy(statusMessage = "Updated canvas & typography on wallpaper & widget.")
+                        }
+                    }
+                    .onFailure { err ->
+                        _transientState.update {
+                            it.copy(errorMessage = err.localizedMessage ?: "Unable to update wallpaper style.")
+                        }
+                    }
+            } else {
+                SelahWidgetProvider.refreshAllWidgets(appContext)
+                typoRes.onSuccess {
                     _transientState.update {
-                        it.copy(statusMessage = "Updated moving wallpaper to ${scene.displayName}")
+                        it.copy(statusMessage = "Updated typography & layout on live wallpaper.")
+                    }
+                }.onFailure { err ->
+                    _transientState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to save text styling.")
                     }
                 }
-                .onFailure { err ->
-                    _transientState.update {
-                        it.copy(errorMessage = err.localizedMessage ?: "Unable to update wallpaper style.")
-                    }
-                }
+            }
         }
     }
 
     fun savePersonalContextAndSchedule(
         rotationHour: Int,
         rotationMinute: Int,
+        cycleInterval: CycleInterval,
         translation: BibleTranslation,
         currentFeelings: List<String>,
         challenges: String,
@@ -407,7 +495,15 @@ class SelahViewModel(
                 calendarContextEnabled = calendarContextEnabled,
                 autoRotateEnabled = autoRotateEnabled,
                 showReflectionOnWallpaper = showReflectionOnWallpaper,
-                lastRotationDate = current.lastRotationDate
+                lastRotationDate = current.lastRotationDate,
+                cycleInterval = cycleInterval,
+                fontStyle = current.fontStyleEnum,
+                autoFontStyle = current.autoFontStyle,
+                fontScale = current.fontScale,
+                textColor = current.textColorEnum,
+                autoTextColor = current.autoTextColor,
+                contrastBacking = current.contrastBackingEnum,
+                verticalAlignment = current.verticalAlignmentEnum
             )
             res.onSuccess {
                 refreshCalendarSignals()

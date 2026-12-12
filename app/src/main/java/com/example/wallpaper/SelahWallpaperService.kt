@@ -1,5 +1,9 @@
 package com.example.wallpaper
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -19,13 +23,21 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.view.SurfaceHolder
+import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.data.local.ActiveWallpaperStore
 import com.example.data.model.ActiveWallpaperSnapshot
+import com.example.data.model.ContrastBackingStyle
+import com.example.data.model.CycleInterval
 import com.example.data.model.MotionStyle
+import com.example.data.model.VerseFontStyle
+import com.example.data.model.VerseTextColor
+import com.example.data.model.VerseVerticalAlignment
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
+import com.example.scheduler.OfflineRotationVault
+import com.example.widget.SelahWidgetProvider
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -33,9 +45,10 @@ import kotlin.math.sin
 
 /**
  * Native Android Live Wallpaper Service rendering HD moving landscapes,
- * animated atmospheric particles/aurora/mist/water ripples, and the daily tailored Bible verse.
- * Touch events are intentionally disabled so homescreen and app drawer gestures (including
- * long-pressing app icons to move, uninstall, or open shortcuts) work without interference.
+ * animated atmospheric particles/aurora/mist/water ripples, and the tailored Bible verse
+ * with customizable typography, color, contrast backing, vertical alignment, and optional
+ * unlock-triggered background/verse cycling.
+ * Touch events are intentionally disabled so homescreen and app drawer gestures work normally.
  */
 class SelahWallpaperService : WallpaperService() {
 
@@ -50,10 +63,11 @@ class SelahWallpaperService : WallpaperService() {
         private var startTimeMs = System.currentTimeMillis()
         private var cachedScene: WallpaperScene? = null
         private var cachedBitmap: Bitmap? = null
+        private var lastUnlockCycleMs = 0L
+        private var unlockReceiverRegistered = false
 
-        private val serifTypeface: Typeface by lazy {
-            ResourcesCompat.getFont(applicationContext, R.font.cormorant_garamond) ?: Typeface.SERIF
-        }
+        private val typefaceCache = mutableMapOf<VerseFontStyle, Typeface>()
+
         private val sansTypeface: Typeface by lazy {
             ResourcesCompat.getFont(applicationContext, R.font.plus_jakarta_sans) ?: Typeface.SANS_SERIF
         }
@@ -62,23 +76,20 @@ class SelahWallpaperService : WallpaperService() {
         private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val fxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        private val versePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FAF6EE")
-            typeface = serifTypeface
-            setShadowLayer(12f, 0f, 3f, Color.argb(190, 6, 10, 20))
+        private val backingPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val backingBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
         }
+
+        private val versePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private val refPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#F4D490")
             typeface = sansTypeface
             letterSpacing = 0.14f
             textAlign = Paint.Align.CENTER
-            setShadowLayer(8f, 0f, 2f, Color.argb(180, 6, 10, 20))
         }
         private val notePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(215, 236, 229, 214)
             typeface = sansTypeface
-            setShadowLayer(8f, 0f, 2f, Color.argb(170, 6, 10, 20))
         }
 
         private val particles = List(42) { idx ->
@@ -95,6 +106,34 @@ class SelahWallpaperService : WallpaperService() {
         private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             snapshot = store.getActiveSnapshot()
             ensureBitmapLoaded(snapshot.scene)
+        }
+
+        private val unlockReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_USER_PRESENT) return
+                if (isPreview) return
+                if (!store.isAutoRotateEnabled()) return
+                if (store.getCycleInterval() != CycleInterval.ON_UNLOCK) return
+
+                val now = System.currentTimeMillis()
+                if (now - lastUnlockCycleMs < UNLOCK_DEBOUNCE_MS) return
+                lastUnlockCycleMs = now
+
+                val previous = store.getActiveSnapshot()
+                val next = OfflineRotationVault.nextUniqueOfflineSnapshot(
+                    seenKeys = store.getSeenCombinationKeys(),
+                    scheduleLabel = store.getScheduleLabel(),
+                    showReflection = store.getShowReflection(),
+                    preferredThemes = store.getCachedFeelings() + store.getCachedInterests(),
+                    previousScene = previous.scene,
+                    previousMotion = previous.motion,
+                    previousPalette = previous.palette
+                )
+                store.saveSnapshot(next, markRotationNow = true)
+                snapshot = store.getActiveSnapshot()
+                ensureBitmapLoaded(snapshot.scene)
+                SelahWidgetProvider.refreshAllWidgets(applicationContext)
+            }
         }
 
         private val drawRunnable = object : Runnable {
@@ -114,12 +153,28 @@ class SelahWallpaperService : WallpaperService() {
             snapshot = store.getActiveSnapshot()
             ensureBitmapLoaded(snapshot.scene)
             store.registerChangeListener(prefsListener)
+
+            if (!isPreview) {
+                runCatching {
+                    ContextCompat.registerReceiver(
+                        applicationContext,
+                        unlockReceiver,
+                        IntentFilter(Intent.ACTION_USER_PRESENT),
+                        ContextCompat.RECEIVER_EXPORTED
+                    )
+                    unlockReceiverRegistered = true
+                }
+            }
         }
 
         override fun onDestroy() {
             super.onDestroy()
             handler.removeCallbacks(drawRunnable)
             store.unregisterChangeListener(prefsListener)
+            if (unlockReceiverRegistered) {
+                runCatching { applicationContext.unregisterReceiver(unlockReceiver) }
+                unlockReceiverRegistered = false
+            }
             cachedBitmap?.recycle()
             cachedBitmap = null
         }
@@ -138,6 +193,17 @@ class SelahWallpaperService : WallpaperService() {
             super.onSurfaceDestroyed(holder)
             visible = false
             handler.removeCallbacks(drawRunnable)
+        }
+
+        private fun resolveTypeface(style: VerseFontStyle): Typeface {
+            return typefaceCache.getOrPut(style) {
+                val base = ResourcesCompat.getFont(applicationContext, style.fontRes)
+                    ?: when (style) {
+                        VerseFontStyle.SANS_SERIF, VerseFontStyle.MODERN_BOLD -> Typeface.SANS_SERIF
+                        else -> Typeface.SERIF
+                    }
+                if (style.isBold) Typeface.create(base, Typeface.BOLD) else base
+            }
         }
 
         private fun ensureBitmapLoaded(scene: WallpaperScene) {
@@ -182,10 +248,12 @@ class SelahWallpaperService : WallpaperService() {
 
             if (bmp != null && !bmp.isRecycled) {
                 drawKenBurnsBitmap(canvas, bmp, w, h, timeSec)
-                drawPaletteScrim(canvas, w, h, palette, alphaFactor = 0.56f)
+                val scrimAlpha = if (palette.isBright) 0.72f else 0.56f
+                drawPaletteScrim(canvas, w, h, palette, alphaFactor = scrimAlpha)
             } else {
                 drawProceduralBackdrop(canvas, w, h, data.scene, palette, timeSec)
-                drawPaletteScrim(canvas, w, h, palette, alphaFactor = 0.25f)
+                val scrimAlpha = if (palette.isBright) 0.16f else 0.25f
+                drawPaletteScrim(canvas, w, h, palette, alphaFactor = scrimAlpha)
             }
 
             drawMotionLayer(canvas, w, h, data.motion, palette, timeSec)
@@ -397,8 +465,45 @@ class SelahWallpaperService : WallpaperService() {
         ) {
             val horizontalPad = w * 0.11f
             val contentWidth = (w - horizontalPad * 2f).toInt().coerceAtLeast(120)
-            val baseTextSize = (w * 0.064f).coerceIn(36f, 76f)
+            val scale = data.fontScale.coerceIn(0.75f, 1.40f)
+            val resolved = data.resolvedTypography()
+
+            val fontFactor = when (resolved.fontStyle) {
+                VerseFontStyle.SCRIPT -> 1.06f
+                VerseFontStyle.SANS_SERIF, VerseFontStyle.MODERN_BOLD -> 0.86f
+                VerseFontStyle.CLASSIC_DISPLAY -> 0.84f
+                VerseFontStyle.SERIF -> 1.0f
+            }
+
+            val baseTextSize = (w * 0.062f).coerceIn(34f, 74f) * fontFactor * scale
+            versePaint.typeface = resolveTypeface(resolved.fontStyle)
+            versePaint.color = resolved.textColor.colorHex.toInt()
             versePaint.textSize = if (data.verseText.length > 160) baseTextSize * 0.84f else baseTextSize
+
+            val accent = palette.accentHex.toInt()
+            refPaint.color = resolved.referenceColorHex.toInt()
+            notePaint.color = resolved.noteColorHex.toInt()
+
+            // Apply high-contrast shadow matched to ink luminance and wallpaper palette
+            val matchedShadow = resolved.shadowColorHex.toInt()
+            when (data.contrastBacking) {
+                ContrastBackingStyle.SHADOW -> {
+                    versePaint.setShadowLayer(14f, 0f, 4f, matchedShadow)
+                    refPaint.setShadowLayer(10f, 0f, 3f, matchedShadow)
+                    notePaint.setShadowLayer(9f, 0f, 2f, matchedShadow)
+                }
+                ContrastBackingStyle.SOFT_SCRIM, ContrastBackingStyle.PILL_HALO -> {
+                    val softShadow = applyAlpha(matchedShadow, 150)
+                    versePaint.setShadowLayer(8f, 0f, 2f, softShadow)
+                    refPaint.setShadowLayer(6f, 0f, 2f, softShadow)
+                    notePaint.setShadowLayer(6f, 0f, 2f, softShadow)
+                }
+                ContrastBackingStyle.LIGHT_FROST, ContrastBackingStyle.NONE -> {
+                    versePaint.clearShadowLayer()
+                    refPaint.clearShadowLayer()
+                    notePaint.clearShadowLayer()
+                }
+            }
 
             val quoted = "\u201C${data.verseText}\u201D"
             val verseLayout = StaticLayout.Builder
@@ -408,8 +513,8 @@ class SelahWallpaperService : WallpaperService() {
                 .setIncludePad(false)
                 .build()
 
-            refPaint.textSize = (w * 0.032f).coerceIn(22f, 38f)
-            notePaint.textSize = (w * 0.030f).coerceIn(20f, 34f)
+            refPaint.textSize = (w * 0.030f).coerceIn(20f, 36f) * (0.88f + (scale - 1f) * 0.35f)
+            notePaint.textSize = (w * 0.029f).coerceIn(19f, 34f) * (0.90f + (scale - 1f) * 0.35f)
 
             val noteLayout = if (data.showReflection && data.tailoredNote.isNotBlank()) {
                 StaticLayout.Builder
@@ -422,22 +527,78 @@ class SelahWallpaperService : WallpaperService() {
                 null
             }
 
-            val totalHeight = verseLayout.height + 64f + refPaint.textSize + (noteLayout?.height?.plus(32f) ?: 0f)
-            val topY = (h - totalHeight) * 0.46f
+            val ruleGap = 34f
+            val totalHeight = ruleGap + verseLayout.height + 58f + refPaint.textSize + (noteLayout?.height?.plus(30f) ?: 0f)
+            val safeTop = h * 0.15f
+            val safeBottom = h * 0.14f
+            val maxTopY = (h - totalHeight - safeBottom).coerceAtLeast(safeTop)
 
-            // Subtle antique gold ornamental rule above verse
-            val accent = palette.accentHex.toInt()
-            linePaint.color = applyAlpha(accent, 195)
+            val blockTopY = when (data.verticalAlignment) {
+                VerseVerticalAlignment.TOP -> safeTop
+                VerseVerticalAlignment.CENTER -> ((h - totalHeight) * 0.46f).coerceIn(safeTop, maxTopY)
+                VerseVerticalAlignment.BOTTOM -> maxTopY
+            }
+            val verseTopY = blockTopY + ruleGap
+
+            // Optional contrast backing panel or halo behind text block
+            val padX = w * 0.055f
+            val padY = 44f
+            val cardRect = RectF(
+                (horizontalPad - padX).coerceAtLeast(w * 0.04f),
+                blockTopY - padY,
+                (w - horizontalPad + padX).coerceAtMost(w * 0.96f),
+                blockTopY + totalHeight + padY * 0.85f
+            )
+            when (data.contrastBacking) {
+                ContrastBackingStyle.SOFT_SCRIM -> {
+                    backingPaint.shader = null
+                    backingPaint.style = Paint.Style.FILL
+                    backingPaint.color = Color.argb(148, 8, 12, 24)
+                    canvas.drawRoundRect(cardRect, 42f, 42f, backingPaint)
+                    backingBorderPaint.color = applyAlpha(accent, 95)
+                    canvas.drawRoundRect(cardRect, 42f, 42f, backingBorderPaint)
+                }
+                ContrastBackingStyle.LIGHT_FROST -> {
+                    backingPaint.shader = null
+                    backingPaint.style = Paint.Style.FILL
+                    backingPaint.color = Color.argb(215, 247, 242, 232)
+                    canvas.drawRoundRect(cardRect, 42f, 42f, backingPaint)
+                    backingBorderPaint.color = Color.argb(115, 160, 128, 72)
+                    canvas.drawRoundRect(cardRect, 42f, 42f, backingBorderPaint)
+                }
+                ContrastBackingStyle.PILL_HALO -> {
+                    val cx = cardRect.centerX()
+                    val cy = cardRect.centerY()
+                    val rad = max(cardRect.width(), cardRect.height()) * 0.72f
+                    backingPaint.style = Paint.Style.FILL
+                    backingPaint.shader = RadialGradient(
+                        cx, cy, rad,
+                        intArrayOf(
+                            Color.argb(165, 6, 10, 20),
+                            Color.argb(95, 6, 10, 20),
+                            Color.TRANSPARENT
+                        ),
+                        floatArrayOf(0f, 0.58f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawCircle(cx, cy, rad, backingPaint)
+                    backingPaint.shader = null
+                }
+                ContrastBackingStyle.SHADOW, ContrastBackingStyle.NONE -> Unit
+            }
+
+            // Subtle ornamental rule above verse matched to wallpaper & ink contrast
+            linePaint.color = resolved.ruleColorHex.toInt()
             linePaint.strokeWidth = 2.5f
             val ruleHalf = w * 0.08f
-            canvas.drawLine(w * 0.5f - ruleHalf, topY - 34f, w * 0.5f + ruleHalf, topY - 34f, linePaint)
+            canvas.drawLine(w * 0.5f - ruleHalf, blockTopY, w * 0.5f + ruleHalf, blockTopY, linePaint)
 
             canvas.save()
-            canvas.translate(horizontalPad, topY)
+            canvas.translate(horizontalPad, verseTopY)
             verseLayout.draw(canvas)
             canvas.restore()
 
-            val refY = topY + verseLayout.height + 54f
+            val refY = verseTopY + verseLayout.height + 52f
             canvas.drawText(
                 "${data.verseReference.uppercase()}  ·  ${data.translation}",
                 w * 0.5f,
@@ -447,7 +608,7 @@ class SelahWallpaperService : WallpaperService() {
 
             if (noteLayout != null) {
                 canvas.save()
-                canvas.translate(horizontalPad, refY + 28f)
+                canvas.translate(horizontalPad, refY + 26f)
                 noteLayout.draw(canvas)
                 canvas.restore()
             }
@@ -468,5 +629,6 @@ class SelahWallpaperService : WallpaperService() {
 
     companion object {
         private const val FRAME_DELAY_MS = 33L // Smooth ~30fps low-power live wallpaper animation
+        private const val UNLOCK_DEBOUNCE_MS = 2_000L
     }
 }

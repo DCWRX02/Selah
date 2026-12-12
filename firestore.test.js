@@ -32,6 +32,14 @@ function validUserSettings(uid, ts) {
     autoRotateEnabled: true,
     showReflectionOnWallpaper: false,
     lastRotationDate: "2026-12-11",
+    cycleInterval: "DAILY",
+    fontStyle: "SERIF",
+    autoFontStyle: true,
+    fontScale: 1.0,
+    textColorId: "WARM_IVORY",
+    autoTextColor: true,
+    contrastBacking: "SHADOW",
+    verticalAlignment: "CENTER",
     createdAt: ts,
     updatedAt: ts,
   };
@@ -155,6 +163,62 @@ test("Owner can create, read, and partially update UserSettings; rejects ghost f
     })
   );
 
+  // Partial update of cycling interval, Auto-Match toggles, and typography/layout styling succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      cycleInterval: "EVERY_3_HOURS",
+      fontStyle: "SCRIPT",
+      autoFontStyle: false,
+      fontScale: 1.15,
+      textColorId: "DEEP_NAVY",
+      autoTextColor: false,
+      contrastBacking: "SOFT_SCRIM",
+      verticalAlignment: "BOTTOM",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Re-enabling Auto-Match toggles succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      autoFontStyle: true,
+      autoTextColor: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject non-boolean autoFontStyle
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      autoFontStyle: "yes",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid cycleInterval enum
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      cycleInterval: "EVERY_5_MINUTES",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject out-of-range fontScale
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      fontScale: 2.5,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid verticalAlignment
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      verticalAlignment: "LEFT",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
   // Reject listing /users root collection
   await assertFails(aliceDb.collection("users").get());
 });
@@ -168,6 +232,11 @@ test("Owner can create, list, bookmark, activate, and delete DailyPairings; reje
     .collection("daily_pairings");
 
   await assertSucceeds(pairingsCol.doc("pair_001").set(validPairing(ALICE_UID, created)));
+  await assertSucceeds(
+    pairingsCol
+      .doc("pair_sky")
+      .set(validPairing(ALICE_UID, created, { paletteId: "MORNING_SKY", combinationKey: "isaiah_41_10__sacred_horizon__morning_mist__morning_sky" }))
+  );
 
   // Subcollection list query mirroring Kotlin repository
   await assertSucceeds(pairingsCol.orderBy("createdAt", "desc").get());
