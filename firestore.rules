@@ -1,0 +1,244 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened global primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidTranslation(value) {
+      return value is string && value in ['NIV', 'ESV', 'NLT', 'KJV', 'CSB'];
+    }
+
+    function isValidSceneId(value) {
+      return value is string && value in [
+        'GOLDEN_VALLEY',
+        'STARLIT_SEA',
+        'CEDAR_DAWN',
+        'OLIVE_HILLS',
+        'CELESTIAL_AURORA',
+        'SACRED_HORIZON'
+      ];
+    }
+
+    function isValidMotionStyle(value) {
+      return value is string && value in [
+        'GOLDEN_MOTES',
+        'CELESTIAL_STARS',
+        'MORNING_MIST',
+        'STILL_WATERS',
+        'LANTERN_GLOW',
+        'WIND_PETALS'
+      ];
+    }
+
+    function isValidPaletteId(value) {
+      return value is string && value in [
+        'DAWN_GOLD',
+        'MIDNIGHT_SAPPHIRE',
+        'CEDAR_SAGE',
+        'DESERT_TERRACOTTA',
+        'ETHEREAL_LAVENDER',
+        'OBSIDIAN_BRONZE'
+      ];
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll([
+        'userId',
+        'displayName',
+        'rotationHour',
+        'rotationMinute',
+        'translation',
+        'currentFeelings',
+        'challenges',
+        'plans',
+        'interests',
+        'recentInteractions',
+        'calendarContextEnabled',
+        'autoRotateEnabled',
+        'showReflectionOnWallpaper',
+        'lastRotationDate',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId',
+        'displayName',
+        'rotationHour',
+        'rotationMinute',
+        'translation',
+        'currentFeelings',
+        'challenges',
+        'plans',
+        'interests',
+        'recentInteractions',
+        'calendarContextEnabled',
+        'autoRotateEnabled',
+        'showReflectionOnWallpaper',
+        'lastRotationDate',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId == request.auth.uid && data.userId.size() <= 128 &&
+      data.displayName is string && data.displayName.size() <= 80 &&
+      data.rotationHour is int && data.rotationHour >= 0 && data.rotationHour <= 23 &&
+      data.rotationMinute is int && data.rotationMinute >= 0 && data.rotationMinute <= 59 &&
+      isValidTranslation(data.translation) &&
+      isBoundedStringList(data.currentFeelings, 12) &&
+      data.challenges is string && data.challenges.size() <= 600 &&
+      data.plans is string && data.plans.size() <= 600 &&
+      isBoundedStringList(data.interests, 12) &&
+      data.recentInteractions is string && data.recentInteractions.size() <= 600 &&
+      data.calendarContextEnabled is bool &&
+      data.autoRotateEnabled is bool &&
+      data.showReflectionOnWallpaper is bool &&
+      data.lastRotationDate is string && data.lastRotationDate.size() <= 20 &&
+      data.createdAt is timestamp && data.createdAt <= request.time &&
+      data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDailyPairing(data, userId) {
+      return data.keys().hasAll([
+        'userId',
+        'combinationKey',
+        'verseReference',
+        'verseText',
+        'translation',
+        'tailoredNote',
+        'contextSummary',
+        'sceneId',
+        'motionStyle',
+        'paletteId',
+        'favorite',
+        'active',
+        'scheduledDate',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId',
+        'combinationKey',
+        'verseReference',
+        'verseText',
+        'translation',
+        'tailoredNote',
+        'contextSummary',
+        'sceneId',
+        'motionStyle',
+        'paletteId',
+        'favorite',
+        'active',
+        'scheduledDate',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.userId is string && data.userId == userId && data.userId == request.auth.uid && data.userId.size() <= 128 &&
+      data.combinationKey is string && data.combinationKey.size() >= 1 && data.combinationKey.size() <= 160 &&
+      data.verseReference is string && data.verseReference.size() >= 1 && data.verseReference.size() <= 80 &&
+      data.verseText is string && data.verseText.size() >= 1 && data.verseText.size() <= 800 &&
+      data.translation is string && data.translation.size() >= 1 && data.translation.size() <= 20 &&
+      data.tailoredNote is string && data.tailoredNote.size() <= 500 &&
+      data.contextSummary is string && data.contextSummary.size() <= 300 &&
+      isValidSceneId(data.sceneId) &&
+      isValidMotionStyle(data.motionStyle) &&
+      isValidPaletteId(data.paletteId) &&
+      data.favorite is bool &&
+      data.active is bool &&
+      data.scheduledDate is string && data.scheduledDate.size() <= 20 &&
+      data.createdAt is timestamp && data.createdAt <= request.time &&
+      data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Per-user settings & personal context profile
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserSettings(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserSettings(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action: Update schedule, personal context, or display settings
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName',
+                           'rotationHour',
+                           'rotationMinute',
+                           'translation',
+                           'currentFeelings',
+                           'challenges',
+                           'plans',
+                           'interests',
+                           'recentInteractions',
+                           'calendarContextEnabled',
+                           'autoRotateEnabled',
+                           'showReflectionOnWallpaper',
+                           'lastRotationDate',
+                           'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Per-user archive of unique non-repeating daily verse + wallpaper pairings
+      match /daily_pairings/{pairingId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(pairingId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(pairingId) &&
+                         isValidDailyPairing(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(pairingId) &&
+                         isValidDailyPairing(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().combinationKey == existing().combinationKey &&
+                         incoming().createdAt == existing().createdAt && (
+                           // Action: Toggle favorite bookmark
+                           incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'updatedAt']) ||
+                           // Action: Mark pairing active / inactive for wallpaper & widget
+                           incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt']) ||
+                           // Action: Update both favorite and active together
+                           incoming().diff(existing()).affectedKeys().hasOnly(['favorite', 'active', 'updatedAt'])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(pairingId);
+      }
+    }
+  }
+}

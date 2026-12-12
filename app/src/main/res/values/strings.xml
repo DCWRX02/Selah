@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Selah</string>
+    <string name="app_tagline">Daily Moving Scripture</string>
+    <string name="live_wallpaper_label">Selah Moving Scripture</string>
+    <string name="live_wallpaper_description">HD moving landscapes paired with a tailored daily Bible verse that never repeats. Use Read in Context in Selah or on the widget to read the full chapter.</string>
+    <string name="widget_label">Selah Daily Verse</string>
+    <string name="widget_description">Displays today\'s tailored Bible verse and opens contextual scripture search in one tap.</string>
+    <string name="tab_today">Today</string>
+    <string name="tab_tailor">Tailor</string>
+    <string name="tab_archive">Archive</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sign_in_headline">Living light for every season</string>
+    <string name="sign_in_subtitle">Sign in to craft daily HD moving wallpapers paired with Bible verses tailored to your life—never repeating a combination.</string>
+    <string name="set_live_wallpaper">Set Live Wallpaper</string>
+    <string name="craft_fresh_pairing">Craft New Pairing</string>
+    <string name="read_in_context">Read in Context</string>
+    <string name="add_home_widget">Add Home Widget</string>
+    <string name="daily_rotation_channel_name">Daily Verse Updates</string>
+    <string name="daily_rotation_channel_desc">Notifies you when your new daily moving wallpaper and verse arrive.</string>
+    <string name="sign_out">Sign out</string>
+    <string name="privacy_policy_title">Privacy Policy</string>
+    <string name="privacy_policy_action">Privacy Policy</string>
+    <string name="close">Close</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+</resources>

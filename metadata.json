@@ -1,0 +1,6 @@
+{
+  "name": "Selah",
+  "description": "Daily HD moving wallpapers paired with tailored Bible verses, homescreen widgets, and contextual scripture search.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
