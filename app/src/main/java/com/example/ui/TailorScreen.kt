@@ -175,7 +175,7 @@ fun TailorScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Share what you are walking through so Selah pairs each day’s moving landscape with scripture that meets the moment.",
+                    text = "Share what you are walking through so Rheme pairs each day’s moving landscape with scripture that meets the moment.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -605,9 +605,9 @@ fun TailorScreen(
                     onClick = {
                         val pinned = SelahWidgetProvider.requestPinWidget(context)
                         if (pinned) {
-                            onShowSnackbar("Follow the prompt to place the Selah Daily Verse widget on your homescreen.")
+                            onShowSnackbar("Follow the prompt to place the Rheme Daily Verse widget on your homescreen.")
                         } else {
-                            onShowSnackbar("Long-press your homescreen, tap Widgets, and choose Selah Daily Verse.")
+                            onShowSnackbar("Long-press your homescreen, tap Widgets, and choose Rheme Daily Verse.")
                         }
                     },
                     shape = RoundedCornerShape(14.dp),

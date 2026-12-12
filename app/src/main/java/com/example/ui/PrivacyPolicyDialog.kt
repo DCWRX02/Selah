@@ -47,7 +47,7 @@ fun PrivacyPolicyDialog(
             ) {
                 PrivacySection(
                     heading = "1. Account & Cloud Sync",
-                    body = "Selah uses Google Sign-In via Firebase Authentication (your UID, display name, and email) to securely sync your personal preferences and non-repeating daily verse archive in Cloud Firestore. Strict security rules isolate your data so only your account can access it."
+                    body = "Rheme uses Google Sign-In via Firebase Authentication (your UID, display name, and email) to securely sync your personal preferences and non-repeating daily verse archive in Cloud Firestore. Strict security rules isolate your data so only your account can access it."
                 )
                 PrivacySection(
                     heading = "2. Personal Life Context",
@@ -55,15 +55,15 @@ fun PrivacyPolicyDialog(
                 )
                 PrivacySection(
                     heading = "3. Optional Calendar & Notifications",
-                    body = "Calendar access is off by default. If you enable Use Upcoming Calendar Events and grant permission, Selah performs a read-only check of up to 6 upcoming event titles over the next 7 days in memory to tailor verses—calendar titles are never stored in our cloud database. Notifications are optional and only alert you when a new daily pairing arrives."
+                    body = "Calendar access is off by default. If you enable Use Upcoming Calendar Events and grant permission, Rheme performs a read-only check of up to 6 upcoming event titles over the next 7 days in memory to tailor verses—calendar titles are never stored in our cloud database. Notifications are optional and only alert you when a new daily pairing arrives."
                 )
                 PrivacySection(
                     heading = "4. No Ads & External Links",
-                    body = "Selah contains no advertising SDKs and never sells or rents your personal information. Tapping Read in Context opens your device browser to Google Search for the verse reference; Google's privacy policy applies once you leave Selah."
+                    body = "Rheme contains no advertising SDKs and never sells or rents your personal information. Tapping Read in Context opens your device browser to Google Search for the verse reference; Google's privacy policy applies once you leave Rheme."
                 )
                 PrivacySection(
                     heading = "5. Managing & Deleting Your Data",
-                    body = "You can clear your context fields in the Tailor tab or delete saved entries in the Archive tab anytime. To permanently delete your Selah account and all cloud data, email BugeyeWRXDC@gmail.com from your signed-in Google email with the subject \"Selah Account Deletion Request\" (completed within 30 days)."
+                    body = "You can clear your context fields in the Tailor tab or delete saved entries in the Archive tab anytime. To permanently delete your Rheme account and all cloud data, email BugeyeWRXDC@gmail.com from your signed-in Google email with the subject \"Rheme Account Deletion Request\" (completed within 30 days)."
                 )
             }
         },

@@ -108,7 +108,7 @@ class DailyRotationReceiver : BroadcastReceiver() {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Today's Selah · $reference")
+            .setContentTitle("Today's Rheme · $reference")
             .setContentText(verseText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(verseText))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)

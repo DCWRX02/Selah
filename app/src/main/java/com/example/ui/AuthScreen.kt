@@ -124,7 +124,7 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(18.dp))
 
                 Text(
-                    text = "SELAH",
+                    text = "RHEME",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -183,7 +183,7 @@ fun AuthScreen(
                         AuthFeatureRow(
                             icon = Icons.Rounded.Search,
                             title = "Read in Context",
-                            subtitle = "Tap Read in Context in Selah or on the widget to open the full chapter on Google"
+                            subtitle = "Tap Read in Context in Rheme or on the widget to open the full chapter on Google"
                         )
                     }
                 }

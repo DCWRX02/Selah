@@ -34,7 +34,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:letterSpacing="0.16"
-                android:text="SELAH"
+                android:text="RHEME"
                 android:textColor="#E4BD70"
                 android:textSize="10sp"
                 android:textStyle="bold" />

@@ -1,9 +1,9 @@
 <resources>
-    <string name="app_name">Selah</string>
+    <string name="app_name">Rheme</string>
     <string name="app_tagline">Daily Moving Scripture</string>
-    <string name="live_wallpaper_label">Selah Moving Scripture</string>
-    <string name="live_wallpaper_description">HD moving landscapes paired with a tailored daily Bible verse that never repeats. Use Read in Context in Selah or on the widget to read the full chapter.</string>
-    <string name="widget_label">Selah Daily Verse</string>
+    <string name="live_wallpaper_label">Rheme Moving Scripture</string>
+    <string name="live_wallpaper_description">HD moving landscapes paired with a tailored daily Bible verse that never repeats. Use Read in Context in Rheme or on the widget to read the full chapter.</string>
+    <string name="widget_label">Rheme Daily Verse</string>
     <string name="widget_description">Displays today\'s tailored Bible verse and opens contextual scripture search in one tap.</string>
     <string name="tab_today">Today</string>
     <string name="tab_tailor">Tailor</string>

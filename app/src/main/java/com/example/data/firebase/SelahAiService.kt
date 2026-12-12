@@ -225,7 +225,7 @@ class SelahAiService {
         }
 
         return buildString {
-            appendLine("You are Selah, a wise, compassionate scripture curator crafting a daily HD moving wallpaper paired with a deeply resonant Bible verse.")
+            appendLine("You are Rheme, a wise, compassionate scripture curator crafting a daily HD moving wallpaper paired with a deeply resonant Bible verse.")
             appendLine("Select ONE authentic Bible passage (1 to 3 verses max so it reads beautifully on a lockscreen/wallpaper) in the ${translation.fullName} (${translation.code}) translation.")
             appendLine()
             appendLine("User's current life context:")
