@@ -25,6 +25,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import kotlin.random.Random
 
 private const val TAG = "SelahAiService"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -63,18 +64,6 @@ class SelahAiService {
             ),
             "contextSummary" to Schema.string(
                 description = "Very short 2 to 5 word summary label of what tailored this verse, e.g. 'Seeking clarity · New chapter'."
-            ),
-            "sceneId" to Schema.enumeration(
-                values = WallpaperScene.entries.map { it.name },
-                description = "Visual HD backdrop that harmonizes emotionally with the verse."
-            ),
-            "motionStyle" to Schema.enumeration(
-                values = MotionStyle.entries.map { it.name },
-                description = "Animated particle or atmospheric motion layer matching the verse's mood."
-            ),
-            "paletteId" to Schema.enumeration(
-                values = WallpaperPalette.entries.map { it.name },
-                description = "Color grading atmosphere matching the tone of the scripture."
             )
         )
     )
@@ -135,7 +124,10 @@ class SelahAiService {
         settings: UserSettings,
         upcomingCalendar: List<UpcomingCalendarSignal>,
         seenCombinationKeys: Set<String>,
-        seenReferences: Set<String>
+        seenReferences: Set<String>,
+        previousScene: WallpaperScene? = null,
+        previousMotion: MotionStyle? = null,
+        previousPalette: WallpaperPalette? = null
     ): DailyPairing {
         val translation = BibleTranslation.fromRaw(settings.translation)
         val prompt = buildPrompt(settings, translation, upcomingCalendar, seenReferences)
@@ -161,19 +153,16 @@ class SelahAiService {
         val rawNote = json.optString("tailoredNote", "").trim().take(500)
         val rawSummary = json.optString("contextSummary", "Tailored for Today").trim().take(300)
 
-        var chosenScene = WallpaperScene.fromRaw(json.optString("sceneId"))
-        var chosenMotion = MotionStyle.fromRaw(json.optString("motionStyle"))
-        var chosenPalette = WallpaperPalette.fromRaw(json.optString("paletteId"))
-
-        // Mathematical Uniqueness Guard: guarantee this (verse + wallpaper) combination has NEVER occurred
-        var combinationKey = SelahHelpers.buildCombinationKey(rawRef, chosenScene, chosenMotion, chosenPalette)
-        if (combinationKey in seenCombinationKeys) {
-            val resolved = resolveUniqueVisualCombo(rawRef, chosenScene, chosenMotion, chosenPalette, seenCombinationKeys)
-            chosenScene = resolved.first
-            chosenMotion = resolved.second
-            chosenPalette = resolved.third
-            combinationKey = SelahHelpers.buildCombinationKey(rawRef, chosenScene, chosenMotion, chosenPalette)
-        }
+        // Randomize the HD canvas background (scene, motion, palette) on every crafted pairing
+        // while avoiding back-to-back repeats and preserving the never-repeating combination rule.
+        val (chosenScene, chosenMotion, chosenPalette) = pickRandomizedUniqueVisuals(
+            verseRef = rawRef,
+            seenKeys = seenCombinationKeys,
+            previousScene = previousScene,
+            previousMotion = previousMotion,
+            previousPalette = previousPalette
+        )
+        val combinationKey = SelahHelpers.buildCombinationKey(rawRef, chosenScene, chosenMotion, chosenPalette)
 
         return DailyPairing(
             userId = userId,
@@ -192,16 +181,22 @@ class SelahAiService {
         )
     }
 
-    private fun resolveUniqueVisualCombo(
+    private fun pickRandomizedUniqueVisuals(
         verseRef: String,
-        preferredScene: WallpaperScene,
-        preferredMotion: MotionStyle,
-        preferredPalette: WallpaperPalette,
-        seenKeys: Set<String>
+        seenKeys: Set<String>,
+        previousScene: WallpaperScene?,
+        previousMotion: MotionStyle?,
+        previousPalette: WallpaperPalette?
     ): Triple<WallpaperScene, MotionStyle, WallpaperPalette> {
-        val scenes = listOf(preferredScene) + WallpaperScene.entries.filter { it != preferredScene }
-        val motions = listOf(preferredMotion) + MotionStyle.entries.filter { it != preferredMotion }
-        val palettes = listOf(preferredPalette) + WallpaperPalette.entries.filter { it != preferredPalette }
+        val scenes = WallpaperScene.entries
+            .filter { it != previousScene }
+            .shuffled(Random.Default) + listOfNotNull(previousScene)
+        val motions = MotionStyle.entries
+            .filter { it != previousMotion }
+            .shuffled(Random.Default) + listOfNotNull(previousMotion)
+        val palettes = WallpaperPalette.entries
+            .filter { it != previousPalette }
+            .shuffled(Random.Default) + listOfNotNull(previousPalette)
 
         for (s in scenes) {
             for (m in motions) {
@@ -213,7 +208,7 @@ class SelahAiService {
                 }
             }
         }
-        return Triple(preferredScene, preferredMotion, preferredPalette)
+        return Triple(scenes.first(), motions.first(), palettes.first())
     }
 
     private fun buildPrompt(
@@ -246,8 +241,7 @@ class SelahAiService {
                 appendLine("Pick a fresh, meaningful scripture the user has not seen yet.")
             }
             appendLine()
-            appendLine("Visual pairing guidance:")
-            appendLine("- Choose a sceneId, motionStyle, and paletteId that evoke the imagery and emotional tone of the verse (e.g., waters -> STILL_WATERS/STARLIT_SEA; dawn/hope -> GOLDEN_VALLEY/GOLDEN_MOTES/DAWN_GOLD; rest/forest -> CEDAR_DAWN/MORNING_MIST/CEDAR_SAGE; wonder/heavens -> CELESTIAL_AURORA/CELESTIAL_STARS/MIDNIGHT_SAPPHIRE; evening/reflection -> OLIVE_HILLS/LANTERN_GLOW/DESERT_TERRACOTTA).")
+            appendLine("Reflection guidance:")
             appendLine("- Keep tailoredNote warm, grounded, and personal (1-2 concise sentences).")
         }
     }

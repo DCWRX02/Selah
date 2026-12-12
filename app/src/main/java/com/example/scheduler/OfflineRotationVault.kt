@@ -6,6 +6,7 @@ import com.example.data.model.SelahHelpers
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
 import java.util.UUID
+import kotlin.random.Random
 
 /**
  * Public-domain King James Bible verse catalog reserved strictly for unattended offline
@@ -112,17 +113,30 @@ object OfflineRotationVault {
         seenKeys: Set<String>,
         scheduleLabel: String,
         showReflection: Boolean,
-        preferredThemes: Set<String>
+        preferredThemes: Set<String>,
+        previousScene: WallpaperScene? = null,
+        previousMotion: MotionStyle? = null,
+        previousPalette: WallpaperPalette? = null
     ): ActiveWallpaperSnapshot {
-        val prioritized = publicDomainVerses.sortedByDescending { seed ->
-            if (preferredThemes.any { it.contains(seed.themeTag, ignoreCase = true) }) 1 else 0
-        }
+        val matchingVerses = publicDomainVerses
+            .filter { seed -> preferredThemes.any { it.contains(seed.themeTag, ignoreCase = true) } }
+            .shuffled(Random.Default)
+        val otherVerses = publicDomainVerses
+            .filter { seed -> preferredThemes.none { it.contains(seed.themeTag, ignoreCase = true) } }
+            .shuffled(Random.Default)
+        val prioritized = matchingVerses + otherVerses
 
         val scenes = WallpaperScene.entries
+            .filter { it != previousScene }
+            .shuffled(Random.Default) + listOfNotNull(previousScene)
         val motions = MotionStyle.entries
+            .filter { it != previousMotion }
+            .shuffled(Random.Default) + listOfNotNull(previousMotion)
         val palettes = WallpaperPalette.entries
+            .filter { it != previousPalette }
+            .shuffled(Random.Default) + listOfNotNull(previousPalette)
 
-        // Search systematically for a never-repeated (verse + scene + motion + palette) combination
+        // Search in randomized order for a never-repeated (verse + scene + motion + palette) combination
         for (verse in prioritized) {
             for (s in scenes) {
                 for (m in motions) {
@@ -151,7 +165,10 @@ object OfflineRotationVault {
         }
 
         val fallback = prioritized.first()
-        val key = "${SelahHelpers.buildCombinationKey(fallback.reference, WallpaperScene.CELESTIAL_AURORA, MotionStyle.CELESTIAL_STARS, WallpaperPalette.MIDNIGHT_SAPPHIRE)}_${System.currentTimeMillis() % 10000}"
+        val fallbackScene = scenes.first()
+        val fallbackMotion = motions.first()
+        val fallbackPalette = palettes.first()
+        val key = "${SelahHelpers.buildCombinationKey(fallback.reference, fallbackScene, fallbackMotion, fallbackPalette)}_${System.currentTimeMillis() % 10000}"
         return ActiveWallpaperSnapshot(
             pairingId = "auto_${UUID.randomUUID().toString().take(8)}",
             combinationKey = key,
@@ -160,9 +177,9 @@ object OfflineRotationVault {
             translation = "KJV",
             tailoredNote = fallback.note,
             contextSummary = "Daily Rotation · ${fallback.themeTag}",
-            scene = WallpaperScene.CELESTIAL_AURORA,
-            motion = MotionStyle.CELESTIAL_STARS,
-            palette = WallpaperPalette.MIDNIGHT_SAPPHIRE,
+            scene = fallbackScene,
+            motion = fallbackMotion,
+            palette = fallbackPalette,
             showReflection = showReflection,
             scheduleLabel = scheduleLabel,
             scheduledDate = SelahHelpers.todayIsoDate()

@@ -254,7 +254,10 @@ class SelahViewModel(
                     settings = settings,
                     upcomingCalendar = calendarSignals,
                     seenCombinationKeys = seenKeys,
-                    seenReferences = seenRefs
+                    seenReferences = seenRefs,
+                    previousScene = state.activePairing?.scene,
+                    previousMotion = state.activePairing?.motion,
+                    previousPalette = state.activePairing?.palette
                 )
 
                 val activeIds = state.pairings.filter { it.active }.map { it.id }

@@ -40,11 +40,15 @@ class DailyRotationReceiver : BroadcastReceiver() {
         if (action == DailyRotationScheduler.ACTION_DAILY_ROTATION) {
             if (!store.isAutoRotateEnabled()) return
 
+            val previous = store.getActiveSnapshot()
             val nextSnapshot = OfflineRotationVault.nextUniqueOfflineSnapshot(
                 seenKeys = store.getSeenCombinationKeys(),
                 scheduleLabel = store.getScheduleLabel(),
                 showReflection = store.getShowReflection(),
-                preferredThemes = store.getCachedFeelings() + store.getCachedInterests()
+                preferredThemes = store.getCachedFeelings() + store.getCachedInterests(),
+                previousScene = previous.scene,
+                previousMotion = previous.motion,
+                previousPalette = previous.palette
             )
             store.saveSnapshot(nextSnapshot)
             SelahWidgetProvider.refreshAllWidgets(context)
