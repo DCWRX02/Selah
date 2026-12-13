@@ -56,6 +56,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyPairing
 import com.example.data.model.SelahHelpers
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 @Composable
 fun ArchiveScreen(
@@ -112,8 +114,10 @@ fun ArchiveScreen(
                             tint = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(16.dp)
                         )
+                        val shownTotal = maxOf(uiState.shownVerseCount, uiState.pairings.size)
+                        val totalBible = String.format(Locale.US, "%,d", uiState.totalBibleVerses)
                         Text(
-                            text = "${uiState.pairings.size} unique verse & wallpaper combinations · 0 repeats",
+                            text = "$shownTotal of $totalBible Bible verses shown · 0 repeats",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -293,9 +297,17 @@ private fun ArchivePairingCard(
                         }
                     }
 
-                    if (pairing.scheduledDate.isNotBlank()) {
+                    val timestampLabel = remember(pairing.createdAt, pairing.scheduledDate) {
+                        val date = pairing.createdAt?.toDate()
+                        if (date != null) {
+                            SimpleDateFormat("MMM d · h:mm a", Locale.US).format(date)
+                        } else {
+                            pairing.scheduledDate
+                        }
+                    }
+                    if (timestampLabel.isNotBlank()) {
                         Text(
-                            text = pairing.scheduledDate,
+                            text = timestampLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

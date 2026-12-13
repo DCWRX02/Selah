@@ -127,10 +127,17 @@ class SelahAiService {
         seenReferences: Set<String>,
         previousScene: WallpaperScene? = null,
         previousMotion: MotionStyle? = null,
-        previousPalette: WallpaperPalette? = null
+        previousPalette: WallpaperPalette? = null,
+        suggestedUnseenReferences: List<String> = emptyList()
     ): DailyPairing {
         val translation = BibleTranslation.fromRaw(settings.translation)
-        val prompt = buildPrompt(settings, translation, upcomingCalendar, seenReferences)
+        val prompt = buildPrompt(
+            settings = settings,
+            translation = translation,
+            calendarEvents = upcomingCalendar,
+            seenReferences = seenReferences,
+            suggestedUnseenReferences = suggestedUnseenReferences
+        )
 
         val jsonString = runWithFallback { model ->
             val buffer = StringBuilder()
@@ -215,9 +222,10 @@ class SelahAiService {
         settings: UserSettings,
         translation: BibleTranslation,
         calendarEvents: List<UpcomingCalendarSignal>,
-        seenReferences: Set<String>
+        seenReferences: Set<String>,
+        suggestedUnseenReferences: List<String> = emptyList()
     ): String {
-        val recentAvoid = seenReferences.take(60).joinToString(", ")
+        val recentAvoid = seenReferences.take(80).joinToString(", ")
         val calendarLine = if (settings.calendarContextEnabled && calendarEvents.isNotEmpty()) {
             calendarEvents.joinToString("; ") { "${it.dayLabel}: ${it.title}" }
         } else {
@@ -225,7 +233,7 @@ class SelahAiService {
         }
 
         return buildString {
-            appendLine("You are Rheme, a wise, compassionate scripture curator crafting a daily HD moving wallpaper paired with a deeply resonant Bible verse.")
+            appendLine("You are Rheme, a wise, compassionate scripture curator crafting a daily HD moving wallpaper paired with a deeply resonant Bible verse drawn from across all 66 books of the Bible (Genesis through Revelation).")
             appendLine("Select ONE authentic Bible passage (1 to 3 verses max so it reads beautifully on a lockscreen/wallpaper) in the ${translation.fullName} (${translation.code}) translation.")
             appendLine()
             appendLine("User's current life context:")
@@ -237,8 +245,11 @@ class SelahAiService {
             appendLine("- Upcoming calendar schedule: $calendarLine")
             appendLine()
             if (recentAvoid.isNotBlank()) {
-                appendLine("STRICT NON-REPEAT RULE: Do NOT choose any of these previously used Bible verses: $recentAvoid.")
-                appendLine("Pick a fresh, meaningful scripture the user has not seen yet.")
+                appendLine("STRICT NON-REPEAT RULE: Do NOT choose any of these previously shown Bible verses: $recentAvoid.")
+                appendLine("Explore the full 66 books of scripture beyond the most common passages and pick a fresh verse the user has never seen.")
+            }
+            if (suggestedUnseenReferences.isNotEmpty()) {
+                appendLine("GUARANTEED UNSEEN CANDIDATES: Choose one of these fresh, never-shown passages (or another genuinely unseen scripture from the 66-book Bible): ${suggestedUnseenReferences.joinToString(", ")}.")
             }
             appendLine()
             appendLine("Reflection guidance:")

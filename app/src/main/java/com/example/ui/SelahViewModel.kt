@@ -9,6 +9,7 @@ import com.example.data.firebase.SelahAiService
 import com.example.data.firebase.SelahFirestoreRepository
 import com.example.data.local.ActiveWallpaperStore
 import com.example.data.local.CalendarContextReader
+import com.example.data.local.FullBibleCatalog
 import com.example.data.local.PendingBackgroundCycle
 import com.example.data.local.UpcomingCalendarSignal
 import com.example.data.model.ActiveWallpaperSnapshot
@@ -60,7 +61,9 @@ data class SelahUiState(
     val statusMessage: String? = null,
     val upcomingCalendar: List<UpcomingCalendarSignal> = emptyList(),
     val hasCalendarPermission: Boolean = false,
-    val isCloudSynced: Boolean = false
+    val isCloudSynced: Boolean = false,
+    val shownVerseCount: Int = 0,
+    val totalBibleVerses: Int = FullBibleCatalog.EXPECTED_TOTAL_VERSES
 )
 
 class SelahViewModel(
@@ -163,7 +166,8 @@ class SelahViewModel(
         pendingCycles = localStore.getPendingBackgroundCycles(),
         hasUnsyncedLocalActive = localStore.hasUnsyncedLocalActive(),
         lastRotationMillis = localStore.getLastRotationMillis(),
-        revision = localStore.getRevision()
+        revision = localStore.getRevision(),
+        shownVerseCount = localStore.getShownVerseCount()
     )
 
     private fun ActiveWallpaperSnapshot.toLocalDailyPairing(): DailyPairing = DailyPairing(
@@ -275,7 +279,9 @@ class SelahViewModel(
             statusMessage = transient.statusMessage,
             upcomingCalendar = transient.upcomingCalendar,
             hasCalendarPermission = transient.hasCalendarPermission,
-            isCloudSynced = !loading
+            isCloudSynced = !loading,
+            shownVerseCount = localState.shownVerseCount,
+            totalBibleVerses = FullBibleCatalog.EXPECTED_TOTAL_VERSES
         )
     }.stateIn(
         scope = viewModelScope,
@@ -287,7 +293,9 @@ class SelahViewModel(
             } else {
                 null
             },
-            isLoadingInitial = !localStore.hasSavedPairing()
+            isLoadingInitial = !localStore.hasSavedPairing(),
+            shownVerseCount = localStore.getShownVerseCount(),
+            totalBibleVerses = FullBibleCatalog.EXPECTED_TOTAL_VERSES
         )
     )
 
@@ -381,6 +389,11 @@ class SelahViewModel(
                 }
 
                 localStore.syncSeenKeys(state.pairings.map { it.combinationKey })
+                val prevShownCount = localStore.getShownVerseCount()
+                localStore.syncShownVersesFromArchive(state.pairings)
+                if (localStore.getShownVerseCount() != prevShownCount) {
+                    _localCycleState.value = readLocalCycleState()
+                }
 
                 // 2. Schedule next alarm only when schedule parameters or last rotation timestamp change
                 //    so opening the app never resets an in-progress 1h/3h/6h/12h countdown.
@@ -504,15 +517,21 @@ class SelahViewModel(
 
                 val state = uiState.value
                 val settings = state.settings
+                localStore.syncShownVersesFromArchive(state.pairings)
+                localStore.resetShownHistoryIfExhausted()
+
                 val calendarSignals = if (settings.calendarContextEnabled && CalendarContextReader.hasCalendarPermission(appContext)) {
                     CalendarContextReader.readUpcomingEvents(appContext)
                 } else {
                     emptyList()
                 }
                 val seenKeys = state.pairings.map { it.combinationKey }.toSet() + localStore.getSeenCombinationKeys()
-                val seenRefs = state.pairings.map { it.verseReference }.toSet()
+                val seenRefs = buildSet {
+                    state.activePairing?.verseReference?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    state.pairings.forEach { if (it.verseReference.isNotBlank()) add(it.verseReference) }
+                }
 
-                val crafted = aiService.craftTailoredPairing(
+                var crafted = aiService.craftTailoredPairing(
                     userId = currentUserId,
                     settings = settings,
                     upcomingCalendar = calendarSignals,
@@ -522,6 +541,53 @@ class SelahViewModel(
                     previousMotion = state.activePairing?.motion,
                     previousPalette = state.activePairing?.palette
                 )
+
+                // Strict non-repeating enforcement against the complete 66-book shown-verse history:
+                // if the AI picked a verse already shown on any previous day or cycle, retry once with
+                // guaranteed unseen candidates from across the 66 books, then enforce deterministically.
+                if (localStore.isReferenceAlreadyShown(crafted.verseReference)) {
+                    val unseenCandidates = FullBibleCatalog.sampleUnseenReferences(
+                        context = appContext,
+                        shownBitSet = localStore.getShownVerseBitSetCopy(),
+                        count = 8
+                    )
+                    crafted = aiService.craftTailoredPairing(
+                        userId = currentUserId,
+                        settings = settings,
+                        upcomingCalendar = calendarSignals,
+                        seenCombinationKeys = seenKeys,
+                        seenReferences = seenRefs + crafted.verseReference,
+                        previousScene = state.activePairing?.scene,
+                        previousMotion = state.activePairing?.motion,
+                        previousPalette = state.activePairing?.palette,
+                        suggestedUnseenReferences = unseenCandidates
+                    )
+                }
+                if (localStore.isReferenceAlreadyShown(crafted.verseReference)) {
+                    val freshSelection = FullBibleCatalog.selectNextUnseenVerse(
+                        context = appContext,
+                        shownBitSet = localStore.getShownVerseBitSetCopy(),
+                        currentVerseId = localStore.getActiveVerseId().ifBlank { null }
+                    )
+                    if (freshSelection.historyWasReset) {
+                        localStore.resetShownHistoryIfExhausted()
+                    }
+                    val entry = freshSelection.entry
+                    val uniqueKey = SelahHelpers.buildCombinationKey(
+                        entry.reference,
+                        crafted.scene,
+                        crafted.motion,
+                        crafted.palette
+                    )
+                    crafted = crafted.copy(
+                        combinationKey = if (uniqueKey in seenKeys) "${uniqueKey}_${System.currentTimeMillis() % 100000}" else uniqueKey,
+                        verseReference = entry.reference,
+                        verseText = entry.text,
+                        translation = "KJV",
+                        tailoredNote = FullBibleCatalog.buildReflectionNote(entry),
+                        contextSummary = "Fresh Scripture · ${entry.bookName}"
+                    )
+                }
 
                 val activeIds = state.pairings
                     .filter { it.active && it.id.isNotBlank() && !isLocalPendingId(it.id) }
@@ -832,7 +898,8 @@ class SelahViewModel(
         val pendingCycles: List<PendingBackgroundCycle>,
         val hasUnsyncedLocalActive: Boolean,
         val lastRotationMillis: Long,
-        val revision: Long
+        val revision: Long,
+        val shownVerseCount: Int
     )
 
     private data class MirroredConfigSignature(

@@ -67,31 +67,22 @@ class DailyRotationReceiver : BroadcastReceiver() {
             if (interval == CycleInterval.ON_UNLOCK) return
 
             val now = System.currentTimeMillis()
-            val previous = store.getActiveSnapshot()
             val cyclePrefix = if (interval == CycleInterval.DAILY) {
                 "Daily Rotation"
             } else {
                 "Auto Cycle (${interval.shortLabel})"
             }
-            val nextSnapshot = OfflineRotationVault.nextUniqueOfflineSnapshot(
-                seenKeys = store.getSeenCombinationKeys(),
-                scheduleLabel = store.getScheduleLabel(),
-                showReflection = store.getShowReflection(),
-                preferredThemes = store.getCachedFeelings() + store.getCachedInterests(),
-                previousScene = previous.scene,
-                previousMotion = previous.motion,
-                previousPalette = previous.palette,
-                cycleContextPrefix = cyclePrefix
-            )
 
-            // 1. Atomically persist new active verse, wallpaper, timestamp & archive queue entry on disk
-            store.recordBackgroundCycle(
-                snapshot = nextSnapshot,
+            // 1. Atomically select a fresh unseen verse from the complete 66-book Bible (31,102 verses)
+            //    with a randomized moving wallpaper, record its ID in shown-verse history, log the
+            //    timestamped archive entry, and flush via synchronous commit().
+            val nextSnapshot = store.executeAtomicBackgroundCycle(
                 interval = interval,
+                cycleContextPrefix = cyclePrefix,
                 cycledAtMillis = now
             )
 
-            // 2. Immediately refresh Home Screen Widgets (Live Wallpaper listens to SharedPreferences)
+            // 2. Immediately refresh Home Screen Widgets (Live Wallpaper reacts via SharedPreferences)
             SelahWidgetProvider.refreshAllWidgets(appContext)
 
             // 3. Post arrival notification on Daily rotations; keep multi-hour cycles quiet

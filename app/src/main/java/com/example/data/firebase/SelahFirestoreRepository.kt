@@ -15,6 +15,7 @@ import com.example.data.model.VerseVerticalAlignment
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -23,6 +24,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
+import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -408,6 +410,12 @@ class SelahFirestoreRepository(
                     }
 
                     val newDocRef = col.document()
+                    val nowMs = System.currentTimeMillis()
+                    val createdAtValue: Any = if (entry.cycledAtMillis in 1L..(nowMs - 5_000L)) {
+                        Timestamp(Date(entry.cycledAtMillis))
+                    } else {
+                        FieldValue.serverTimestamp()
+                    }
                     val payload = mapOf(
                         "userId" to uid,
                         "combinationKey" to comboKey,
@@ -422,7 +430,7 @@ class SelahFirestoreRepository(
                         "favorite" to false,
                         "active" to isLatest,
                         "scheduledDate" to entry.scheduledDate.trim().take(20),
-                        "createdAt" to FieldValue.serverTimestamp(),
+                        "createdAt" to createdAtValue,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                     newDocRef.set(payload).await()

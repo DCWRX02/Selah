@@ -37,7 +37,6 @@ import com.example.data.model.VerseVerticalAlignment
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
 import com.example.scheduler.BackgroundCycleArchiver
-import com.example.scheduler.OfflineRotationVault
 import com.example.widget.SelahWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +64,7 @@ class SelahWallpaperService : WallpaperService() {
         private val handler = Handler(Looper.getMainLooper())
         private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val store by lazy { ActiveWallpaperStore(applicationContext) }
+        @Volatile
         private var snapshot: ActiveWallpaperSnapshot = store.getActiveSnapshot()
         private var visible = false
         private var startTimeMs = System.currentTimeMillis()
@@ -111,8 +111,14 @@ class SelahWallpaperService : WallpaperService() {
         }
 
         private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            snapshot = store.getActiveSnapshot()
-            ensureBitmapLoaded(snapshot.scene)
+            handler.post {
+                val fresh = store.getActiveSnapshot()
+                snapshot = fresh
+                ensureBitmapLoaded(fresh.scene)
+                if (visible) {
+                    drawFrame()
+                }
+            }
         }
 
         private val unlockReceiver = object : BroadcastReceiver() {
@@ -126,24 +132,18 @@ class SelahWallpaperService : WallpaperService() {
                 if (now - lastUnlockCycleMs < UNLOCK_DEBOUNCE_MS) return
                 lastUnlockCycleMs = now
 
-                val previous = store.getActiveSnapshot()
-                val next = OfflineRotationVault.nextUniqueOfflineSnapshot(
-                    seenKeys = store.getSeenCombinationKeys(),
-                    scheduleLabel = store.getScheduleLabel(),
-                    showReflection = store.getShowReflection(),
-                    preferredThemes = store.getCachedFeelings() + store.getCachedInterests(),
-                    previousScene = previous.scene,
-                    previousMotion = previous.motion,
-                    previousPalette = previous.palette,
-                    cycleContextPrefix = "Screen Unlock"
-                )
-                store.recordBackgroundCycle(
-                    snapshot = next,
+                val fresh = store.executeAtomicBackgroundCycle(
                     interval = CycleInterval.ON_UNLOCK,
+                    cycleContextPrefix = "Screen Unlock",
                     cycledAtMillis = now
                 )
-                snapshot = store.getActiveSnapshot()
-                ensureBitmapLoaded(snapshot.scene)
+                handler.post {
+                    snapshot = fresh
+                    ensureBitmapLoaded(fresh.scene)
+                    if (visible) {
+                        drawFrame()
+                    }
+                }
                 SelahWidgetProvider.refreshAllWidgets(applicationContext)
 
                 engineScope.launch {
