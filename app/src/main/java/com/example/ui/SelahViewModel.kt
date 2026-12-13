@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,7 +9,9 @@ import com.example.data.firebase.SelahAiService
 import com.example.data.firebase.SelahFirestoreRepository
 import com.example.data.local.ActiveWallpaperStore
 import com.example.data.local.CalendarContextReader
+import com.example.data.local.PendingBackgroundCycle
 import com.example.data.local.UpcomingCalendarSignal
+import com.example.data.model.ActiveWallpaperSnapshot
 import com.example.data.model.BibleTranslation
 import com.example.data.model.ContrastBackingStyle
 import com.example.data.model.CycleInterval
@@ -21,6 +24,7 @@ import com.example.data.model.VerseTextColor
 import com.example.data.model.VerseVerticalAlignment
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
+import com.example.scheduler.BackgroundCycleArchiver
 import com.example.scheduler.DailyRotationScheduler
 import com.example.widget.SelahWidgetProvider
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -55,7 +59,8 @@ data class SelahUiState(
     val errorMessage: String? = null,
     val statusMessage: String? = null,
     val upcomingCalendar: List<UpcomingCalendarSignal> = emptyList(),
-    val hasCalendarPermission: Boolean = false
+    val hasCalendarPermission: Boolean = false,
+    val isCloudSynced: Boolean = false
 )
 
 class SelahViewModel(
@@ -70,7 +75,21 @@ class SelahViewModel(
     private val _transientState = MutableStateFlow(TransientUiState())
     private val transientState = _transientState.asStateFlow()
 
+    private val _localCycleState = MutableStateFlow(readLocalCycleState())
+    private val localCycleState = _localCycleState.asStateFlow()
+
     private var hasTriggeredInitialBootstrap = false
+    private var lastMirroredConfigSignature: MirroredConfigSignature? = null
+    private var lastScheduledSignature: ScheduleSignature? = null
+
+    private val storeChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key in ActiveWallpaperStore.CYCLE_CHANGE_KEYS) {
+            _localCycleState.value = readLocalCycleState()
+            if (localStore.hasPendingBackgroundCycles()) {
+                syncPendingBackgroundCycles()
+            }
+        }
+    }
 
     private val settingsStream: StateFlow<StreamState<UserSettings?>> =
         repository.observeUserSettings(currentUserId)
@@ -124,6 +143,8 @@ class SelahViewModel(
         rotationHour = localStore.getRotationHour().toLong(),
         rotationMinute = localStore.getRotationMinute().toLong(),
         translation = localStore.getPreferredTranslation(),
+        currentFeelings = localStore.getCachedFeelings().toList(),
+        interests = localStore.getCachedInterests().toList(),
         autoRotateEnabled = localStore.isAutoRotateEnabled(),
         showReflectionOnWallpaper = localStore.getShowReflection(),
         cycleInterval = localStore.getCycleInterval().name,
@@ -136,38 +157,170 @@ class SelahViewModel(
         verticalAlignment = localStore.getVerticalAlignment().name
     )
 
+    private fun readLocalCycleState(): LocalCycleState = LocalCycleState(
+        snapshot = localStore.getActiveSnapshot(),
+        hasSavedPairing = localStore.hasSavedPairing(),
+        pendingCycles = localStore.getPendingBackgroundCycles(),
+        hasUnsyncedLocalActive = localStore.hasUnsyncedLocalActive(),
+        lastRotationMillis = localStore.getLastRotationMillis(),
+        revision = localStore.getRevision()
+    )
+
+    private fun ActiveWallpaperSnapshot.toLocalDailyPairing(): DailyPairing = DailyPairing(
+        id = pairingId.ifBlank { "local_active" },
+        userId = currentUserId,
+        combinationKey = combinationKey,
+        verseReference = verseReference,
+        verseText = verseText,
+        translation = translation,
+        tailoredNote = tailoredNote,
+        contextSummary = contextSummary,
+        sceneId = scene.name,
+        motionStyle = motion.name,
+        paletteId = palette.name,
+        favorite = false,
+        active = true,
+        scheduledDate = scheduledDate
+    )
+
     val uiState: StateFlow<SelahUiState> = combine(
         settingsStream,
         pairingsStream,
+        localCycleState,
         transientState
-    ) { settingsRes, pairingsRes, transient ->
+    ) { settingsRes, pairingsRes, localState, transient ->
         val loading = settingsRes is StreamState.Loading || pairingsRes is StreamState.Loading
         val settings = (settingsRes as? StreamState.Success)?.data ?: localFallbackSettings()
-        val pairings = (pairingsRes as? StreamState.Success)?.data ?: emptyList()
-        val active = pairings.firstOrNull { it.active } ?: pairings.firstOrNull()
+        val firestorePairings = (pairingsRes as? StreamState.Success)?.data ?: emptyList()
+
+        // Merge any un-archived background cycles ahead of Firestore pairings so both Today
+        // and Archive immediately reflect what the background alarm / unlock cycle set.
+        val firestoreKeys = firestorePairings.mapTo(HashSet(firestorePairings.size)) { it.combinationKey }
+        val unarchivedPending = localState.pendingCycles
+            .filter { it.combinationKey !in firestoreKeys }
+            .reversed() // newest first
+            .mapIndexed { idx, pending -> pending.toDailyPairing(currentUserId, active = idx == 0) }
+
+        val mergedPairings: List<DailyPairing>
+        val active: DailyPairing?
+
+        when {
+            unarchivedPending.isNotEmpty() -> {
+                mergedPairings = unarchivedPending + firestorePairings.map { it.copy(active = false) }
+                active = unarchivedPending.first()
+            }
+            localState.hasUnsyncedLocalActive && localState.hasSavedPairing -> {
+                val matched = firestorePairings.firstOrNull {
+                    it.combinationKey == localState.snapshot.combinationKey
+                }
+                if (matched != null) {
+                    mergedPairings = firestorePairings.map {
+                        it.copy(active = it.combinationKey == matched.combinationKey)
+                    }
+                    active = matched.copy(active = true)
+                } else {
+                    val localActive = localState.snapshot.toLocalDailyPairing()
+                    mergedPairings = listOf(localActive) + firestorePairings.map { it.copy(active = false) }
+                    active = localActive
+                }
+            }
+            loading && localState.hasSavedPairing -> {
+                val localActive = localState.snapshot.toLocalDailyPairing()
+                mergedPairings = listOf(localActive)
+                active = localActive
+            }
+            else -> {
+                // If persistent storage already matches a known archived pairing and is newer than
+                // an older cached Firestore active flag, prefer the pairing matching local storage.
+                val firestoreActive = firestorePairings.firstOrNull { it.active } ?: firestorePairings.firstOrNull()
+                val localMatched = if (localState.hasSavedPairing) {
+                    firestorePairings.firstOrNull { it.combinationKey == localState.snapshot.combinationKey }
+                } else {
+                    null
+                }
+                val remoteUpdatedMs = firestoreActive?.updatedAt?.toDate()?.time ?: 0L
+                val localIsNewerThanRemote = localState.hasSavedPairing &&
+                    localState.snapshot.combinationKey.isNotBlank() &&
+                    localState.snapshot.combinationKey != firestoreActive?.combinationKey &&
+                    localState.lastRotationMillis > remoteUpdatedMs
+
+                when {
+                    localIsNewerThanRemote && localMatched != null -> {
+                        mergedPairings = firestorePairings.map {
+                            it.copy(active = it.combinationKey == localMatched.combinationKey)
+                        }
+                        active = localMatched.copy(active = true)
+                    }
+                    localIsNewerThanRemote -> {
+                        val localActive = localState.snapshot.toLocalDailyPairing()
+                        mergedPairings = listOf(localActive) + firestorePairings.map { it.copy(active = false) }
+                        active = localActive
+                    }
+                    else -> {
+                        mergedPairings = firestorePairings
+                        active = firestoreActive
+                    }
+                }
+            }
+        }
 
         SelahUiState(
             settings = settings,
-            pairings = pairings,
+            pairings = mergedPairings,
             activePairing = active,
-            isLoadingInitial = loading,
+            isLoadingInitial = loading && !localState.hasSavedPairing,
             isCrafting = transient.isCrafting,
             isSavingSettings = transient.isSavingSettings,
             errorMessage = transient.errorMessage,
             statusMessage = transient.statusMessage,
             upcomingCalendar = transient.upcomingCalendar,
-            hasCalendarPermission = transient.hasCalendarPermission
+            hasCalendarPermission = transient.hasCalendarPermission,
+            isCloudSynced = !loading
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
-        initialValue = SelahUiState(settings = localFallbackSettings())
+        initialValue = SelahUiState(
+            settings = localFallbackSettings(),
+            activePairing = if (localStore.hasSavedPairing()) {
+                localStore.getActiveSnapshot().toLocalDailyPairing()
+            } else {
+                null
+            },
+            isLoadingInitial = !localStore.hasSavedPairing()
+        )
     )
 
     init {
+        localStore.registerChangeListener(storeChangeListener)
         refreshCalendarSignals()
         bootstrapUserSession()
+        syncPendingBackgroundCycles()
         observeMirrorSync()
+    }
+
+    override fun onCleared() {
+        localStore.unregisterChangeListener(storeChangeListener)
+        super.onCleared()
+    }
+
+    /**
+     * Called whenever the Activity enters ON_RESUME / foreground.
+     * Re-reads the active verse & wallpaper from durable storage (so any background alarm or
+     * unlock cycle is immediately reflected in the UI) and flushes any pending cycles to Firestore.
+     */
+    fun onForegroundResume() {
+        _localCycleState.value = readLocalCycleState()
+        refreshCalendarSignals()
+        syncPendingBackgroundCycles()
+    }
+
+    private fun syncPendingBackgroundCycles() {
+        if (!localStore.hasPendingBackgroundCycles()) return
+        viewModelScope.launch {
+            BackgroundCycleArchiver.syncPendingCyclesToFirestore(appContext)
+            _localCycleState.value = readLocalCycleState()
+        }
     }
 
     private fun bootstrapUserSession() {
@@ -184,11 +337,12 @@ class SelahViewModel(
     private fun observeMirrorSync() {
         viewModelScope.launch {
             uiState.collect { state ->
-                if (state.isLoadingInitial) return@collect
+                if (state.isLoadingInitial || !state.isCloudSynced) return@collect
 
                 val settings = state.settings
-                // Mirror schedule, cycling interval, typography & seen keys for Live Wallpaper, Home Widget, and alarms
-                localStore.saveScheduleConfig(
+
+                // 1. Mirror schedule, cycling interval & typography config only when changed
+                val configSig = MirroredConfigSignature(
                     hour = settings.rotationHour.toInt(),
                     minute = settings.rotationMinute.toInt(),
                     autoRotateEnabled = settings.autoRotateEnabled,
@@ -205,33 +359,96 @@ class SelahViewModel(
                     contrastBacking = settings.contrastBackingEnum,
                     verticalAlignment = settings.verticalAlignmentEnum
                 )
-                localStore.syncSeenKeys(state.pairings.map { it.combinationKey })
-
-                DailyRotationScheduler.scheduleRotation(
-                    context = appContext,
-                    hourOfDay = settings.rotationHour.toInt(),
-                    minute = settings.rotationMinute.toInt(),
-                    enabled = settings.autoRotateEnabled,
-                    cycleInterval = settings.cycleIntervalEnum
-                )
-
-                val active = state.activePairing
-                if (active != null) {
-                    localStore.saveActivePairing(active, settings)
-                    SelahWidgetProvider.refreshAllWidgets(appContext)
+                if (configSig != lastMirroredConfigSignature) {
+                    lastMirroredConfigSignature = configSig
+                    localStore.saveScheduleConfig(
+                        hour = configSig.hour,
+                        minute = configSig.minute,
+                        autoRotateEnabled = configSig.autoRotateEnabled,
+                        cycleInterval = configSig.cycleInterval,
+                        translation = configSig.translation,
+                        showReflection = configSig.showReflection,
+                        feelings = configSig.feelings,
+                        interests = configSig.interests,
+                        fontStyle = configSig.fontStyle,
+                        autoFontStyle = configSig.autoFontStyle,
+                        fontScale = configSig.fontScale,
+                        textColor = configSig.textColor,
+                        autoTextColor = configSig.autoTextColor,
+                        contrastBacking = configSig.contrastBacking,
+                        verticalAlignment = configSig.verticalAlignment
+                    )
                 }
 
-                // Trigger initial craft or due scheduled craft once per session
+                localStore.syncSeenKeys(state.pairings.map { it.combinationKey })
+
+                // 2. Schedule next alarm only when schedule parameters or last rotation timestamp change
+                //    so opening the app never resets an in-progress 1h/3h/6h/12h countdown.
+                val lastRotationMs = localStore.getLastRotationMillis()
+                val schedSig = ScheduleSignature(
+                    hour = settings.rotationHour.toInt(),
+                    minute = settings.rotationMinute.toInt(),
+                    enabled = settings.autoRotateEnabled,
+                    cycleInterval = settings.cycleIntervalEnum,
+                    lastRotationMillis = lastRotationMs
+                )
+                if (schedSig != lastScheduledSignature) {
+                    lastScheduledSignature = schedSig
+                    DailyRotationScheduler.scheduleRotation(
+                        context = appContext,
+                        hourOfDay = schedSig.hour,
+                        minute = schedSig.minute,
+                        enabled = schedSig.enabled,
+                        cycleInterval = schedSig.cycleInterval,
+                        lastRotationMillis = schedSig.lastRotationMillis
+                    )
+                }
+
+                // 3. Flush any pending background cycles to Firestore before considering remote hydration
+                if (localStore.hasPendingBackgroundCycles()) {
+                    syncPendingBackgroundCycles()
+                } else if (!localStore.hasUnsyncedLocalActive()) {
+                    // Hydrate local wallpaper ONLY on fresh install / empty local store OR when a
+                    // genuinely newer remote pairing arrives from another device. NEVER revert a
+                    // live wallpaper that was updated by a recent background cycle.
+                    val active = state.activePairing
+                    if (active != null && active.id.isNotBlank() && !isLocalPendingId(active.id)) {
+                        val localSnapshot = localStore.getActiveSnapshot()
+                        val remoteUpdatedMs = active.updatedAt?.toDate()?.time ?: 0L
+                        val shouldHydrateLocal = !localStore.hasSavedPairing() || (
+                            active.combinationKey != localSnapshot.combinationKey &&
+                                active.id != localStore.getActivePairingId() &&
+                                remoteUpdatedMs > lastRotationMs
+                            )
+                        if (shouldHydrateLocal) {
+                            localStore.saveActivePairing(
+                                pairing = active,
+                                settings = settings,
+                                markRotationNow = lastRotationMs == 0L
+                            )
+                            SelahWidgetProvider.refreshAllWidgets(appContext)
+                        }
+                    }
+                }
+
+                // 4. Trigger initial craft or overdue scheduled craft once per session — NEVER
+                //    overwriting or re-rolling a background cycle that already happened.
                 if (!hasTriggeredInitialBootstrap && !state.isCrafting) {
                     val today = SelahHelpers.todayIsoDate()
                     val interval = settings.cycleIntervalEnum
                     val intervalMs = interval.intervalMillis
+                    val hasPendingBackground = localStore.hasPendingBackgroundCycles() ||
+                        localStore.hasUnsyncedLocalActive()
+                    val localScheduledDate = localStore.getActiveSnapshot().scheduledDate
                     val elapsedSinceLastMs = System.currentTimeMillis() - localStore.getLastRotationMillis()
+
                     val shouldAutoCraft = when {
-                        state.pairings.isEmpty() -> true
+                        hasPendingBackground -> false
+                        state.pairings.isEmpty() && !localStore.hasSavedPairing() -> true
                         !settings.autoRotateEnabled -> false
                         interval == CycleInterval.DAILY ->
                             settings.lastRotationDate != today &&
+                                localScheduledDate != today &&
                                 isPastScheduledTimeToday(
                                     settings.rotationHour.toInt(),
                                     settings.rotationMinute.toInt()
@@ -247,6 +464,10 @@ class SelahViewModel(
                 }
             }
         }
+    }
+
+    private fun isLocalPendingId(id: String): Boolean {
+        return id.startsWith("auto_") || id.startsWith("bg_") || id.startsWith("pending_") || id == "local_active"
     }
 
     private fun isPastScheduledTimeToday(hour: Int, minute: Int): Boolean {
@@ -276,6 +497,11 @@ class SelahViewModel(
         viewModelScope.launch {
             _transientState.update { it.copy(isCrafting = true, errorMessage = null) }
             try {
+                // Ensure any pending background cycles are archived first so none are skipped
+                if (localStore.hasPendingBackgroundCycles()) {
+                    BackgroundCycleArchiver.syncPendingCyclesToFirestore(appContext)
+                }
+
                 val state = uiState.value
                 val settings = state.settings
                 val calendarSignals = if (settings.calendarContextEnabled && CalendarContextReader.hasCalendarPermission(appContext)) {
@@ -297,7 +523,9 @@ class SelahViewModel(
                     previousPalette = state.activePairing?.palette
                 )
 
-                val activeIds = state.pairings.filter { it.active }.map { it.id }
+                val activeIds = state.pairings
+                    .filter { it.active && it.id.isNotBlank() && !isLocalPendingId(it.id) }
+                    .map { it.id }
                 val saveResult = repository.saveNewActivePairing(
                     userId = currentUserId,
                     pairing = crafted,
@@ -305,8 +533,8 @@ class SelahViewModel(
                 )
 
                 saveResult.onSuccess { saved ->
-                    localStore.saveActivePairing(saved, settings)
-                    localStore.markRotationTimestamp()
+                    localStore.saveActivePairing(saved, settings, markRotationNow = true)
+                    _localCycleState.value = readLocalCycleState()
                     SelahWidgetProvider.refreshAllWidgets(appContext)
 
                     if (markAsDailyRotation) {
@@ -425,7 +653,12 @@ class SelahViewModel(
             )
 
             if (canvasChanged) {
-                val activeIds = uiState.value.pairings.filter { it.active }.map { it.id }
+                if (localStore.hasPendingBackgroundCycles()) {
+                    BackgroundCycleArchiver.syncPendingCyclesToFirestore(appContext)
+                }
+                val activeIds = uiState.value.pairings
+                    .filter { it.active && it.id.isNotBlank() && !isLocalPendingId(it.id) }
+                    .map { it.id }
                 val updatedPairing = current.copy(
                     id = "",
                     combinationKey = newKey,
@@ -437,7 +670,8 @@ class SelahViewModel(
                 )
                 repository.saveNewActivePairing(currentUserId, updatedPairing, activeIds)
                     .onSuccess { saved ->
-                        localStore.saveActivePairing(saved, uiState.value.settings)
+                        localStore.saveActivePairing(saved, uiState.value.settings, markRotationNow = false)
+                        _localCycleState.value = readLocalCycleState()
                         SelahWidgetProvider.refreshAllWidgets(appContext)
                         _transientState.update {
                             it.copy(statusMessage = "Updated canvas & typography on wallpaper & widget.")
@@ -481,6 +715,7 @@ class SelahViewModel(
         viewModelScope.launch {
             _transientState.update { it.copy(isSavingSettings = true, errorMessage = null) }
             val current = uiState.value.settings
+            val intervalChanged = current.cycleIntervalEnum != cycleInterval
             val res = repository.updateUserSettings(
                 userId = currentUserId,
                 displayName = current.displayName.ifBlank { defaultDisplayName },
@@ -506,6 +741,9 @@ class SelahViewModel(
                 verticalAlignment = current.verticalAlignmentEnum
             )
             res.onSuccess {
+                if (intervalChanged && cycleInterval.intervalMillis != null) {
+                    localStore.markRotationTimestamp(System.currentTimeMillis())
+                }
                 refreshCalendarSignals()
                 _transientState.update {
                     it.copy(
@@ -528,7 +766,10 @@ class SelahViewModel(
     }
 
     fun toggleFavorite(pairing: DailyPairing) {
-        if (pairing.id.isBlank()) return
+        if (pairing.id.isBlank() || isLocalPendingId(pairing.id)) {
+            syncPendingBackgroundCycles()
+            return
+        }
         viewModelScope.launch {
             repository.toggleFavorite(currentUserId, pairing.id, !pairing.favorite)
                 .onFailure { err ->
@@ -540,11 +781,23 @@ class SelahViewModel(
     }
 
     fun activatePairing(pairing: DailyPairing) {
-        if (pairing.id.isBlank()) return
+        if (pairing.id.isBlank() || isLocalPendingId(pairing.id)) {
+            syncPendingBackgroundCycles()
+            return
+        }
         viewModelScope.launch {
-            repository.activatePairing(currentUserId, pairing.id, uiState.value.pairings)
+            if (localStore.hasPendingBackgroundCycles()) {
+                BackgroundCycleArchiver.syncPendingCyclesToFirestore(appContext)
+            }
+            val syncedPairings = uiState.value.pairings.filter { !isLocalPendingId(it.id) }
+            repository.activatePairing(currentUserId, pairing.id, syncedPairings)
                 .onSuccess {
-                    localStore.saveActivePairing(pairing.copy(active = true), uiState.value.settings)
+                    localStore.saveActivePairing(
+                        pairing = pairing.copy(active = true),
+                        settings = uiState.value.settings,
+                        markRotationNow = true
+                    )
+                    _localCycleState.value = readLocalCycleState()
                     SelahWidgetProvider.refreshAllWidgets(appContext)
                     _transientState.update {
                         it.copy(statusMessage = "${pairing.verseReference} is now active on wallpaper & widget.")
@@ -559,7 +812,10 @@ class SelahViewModel(
     }
 
     fun deletePairing(pairing: DailyPairing) {
-        if (pairing.id.isBlank()) return
+        if (pairing.id.isBlank() || isLocalPendingId(pairing.id)) {
+            syncPendingBackgroundCycles()
+            return
+        }
         viewModelScope.launch {
             repository.deletePairing(currentUserId, pairing.id)
                 .onFailure { err ->
@@ -569,6 +825,41 @@ class SelahViewModel(
                 }
         }
     }
+
+    private data class LocalCycleState(
+        val snapshot: ActiveWallpaperSnapshot,
+        val hasSavedPairing: Boolean,
+        val pendingCycles: List<PendingBackgroundCycle>,
+        val hasUnsyncedLocalActive: Boolean,
+        val lastRotationMillis: Long,
+        val revision: Long
+    )
+
+    private data class MirroredConfigSignature(
+        val hour: Int,
+        val minute: Int,
+        val autoRotateEnabled: Boolean,
+        val cycleInterval: CycleInterval,
+        val translation: String,
+        val showReflection: Boolean,
+        val feelings: List<String>,
+        val interests: List<String>,
+        val fontStyle: VerseFontStyle,
+        val autoFontStyle: Boolean,
+        val fontScale: Float,
+        val textColor: VerseTextColor,
+        val autoTextColor: Boolean,
+        val contrastBacking: ContrastBackingStyle,
+        val verticalAlignment: VerseVerticalAlignment
+    )
+
+    private data class ScheduleSignature(
+        val hour: Int,
+        val minute: Int,
+        val enabled: Boolean,
+        val cycleInterval: CycleInterval,
+        val lastRotationMillis: Long
+    )
 
     private data class TransientUiState(
         val isCrafting: Boolean = false,

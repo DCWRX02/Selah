@@ -116,7 +116,8 @@ object OfflineRotationVault {
         preferredThemes: Set<String>,
         previousScene: WallpaperScene? = null,
         previousMotion: MotionStyle? = null,
-        previousPalette: WallpaperPalette? = null
+        previousPalette: WallpaperPalette? = null,
+        cycleContextPrefix: String = "Auto Cycle"
     ): ActiveWallpaperSnapshot {
         val matchingVerses = publicDomainVerses
             .filter { seed -> preferredThemes.any { it.contains(seed.themeTag, ignoreCase = true) } }
@@ -150,7 +151,7 @@ object OfflineRotationVault {
                                 verseText = verse.text,
                                 translation = "KJV",
                                 tailoredNote = verse.note,
-                                contextSummary = "Daily Rotation · ${verse.themeTag}",
+                                contextSummary = "$cycleContextPrefix · ${verse.themeTag}",
                                 scene = s,
                                 motion = m,
                                 palette = p,
@@ -176,7 +177,7 @@ object OfflineRotationVault {
             verseText = fallback.text,
             translation = "KJV",
             tailoredNote = fallback.note,
-            contextSummary = "Daily Rotation · ${fallback.themeTag}",
+            contextSummary = "$cycleContextPrefix · ${fallback.themeTag}",
             scene = fallbackScene,
             motion = fallbackMotion,
             palette = fallbackPalette,

@@ -2,6 +2,7 @@ package com.example.data.firebase
 
 import android.content.Context
 import com.example.R
+import com.example.data.local.PendingBackgroundCycle
 import com.example.data.model.BibleTranslation
 import com.example.data.model.ContrastBackingStyle
 import com.example.data.model.CycleInterval
@@ -324,6 +325,131 @@ class SelahFirestoreRepository(
             )
             newDocRef.set(payload).await()
             Result.success(pairing.copy(id = newDocRef.id, userId = uid, active = true))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, collectionPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Archives one or more background-cycled verse + wallpaper pairings (from scheduled multi-hour
+     * alarms, daily rotations, or screen unlock cycles) directly into Firestore using the exact
+     * same schema and active-state invariant as foreground manual crafting.
+     */
+    suspend fun archiveBackgroundCycles(
+        userId: String,
+        cycles: List<PendingBackgroundCycle>,
+        onEachArchived: (combinationKey: String, firestoreDocId: String) -> Unit
+    ): Result<Int> {
+        if (cycles.isEmpty()) return Result.success(0)
+        val collectionPath = "users/$userId/daily_pairings"
+        return try {
+            val uid = requireAuthenticatedUid(userId)
+            val userDocRef = db.collection("users").document(uid)
+            val col = userDocRef.collection("daily_pairings")
+
+            val existingDocs = col.get().await().documents
+            val existingByKey = mutableMapOf<String, String>()
+            val activeIds = mutableSetOf<String>()
+            for (doc in existingDocs) {
+                val key = doc.getString("combinationKey")
+                if (!key.isNullOrBlank()) {
+                    existingByKey[key] = doc.id
+                }
+                if (doc.getBoolean("active") == true) {
+                    activeIds.add(doc.id)
+                }
+            }
+
+            var archivedCount = 0
+            cycles.forEachIndexed { index, entry ->
+                val isLatest = index == cycles.lastIndex
+                val comboKey = entry.combinationKey.trim().take(160)
+                val existingId = existingByKey[comboKey]
+
+                if (existingId != null) {
+                    if (isLatest) {
+                        for (oldActiveId in activeIds.toList()) {
+                            if (oldActiveId != existingId) {
+                                col.document(oldActiveId).update(
+                                    mapOf(
+                                        "active" to false,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                                activeIds.remove(oldActiveId)
+                            }
+                        }
+                        if (existingId !in activeIds) {
+                            col.document(existingId).update(
+                                mapOf(
+                                    "active" to true,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                            activeIds.add(existingId)
+                        }
+                    }
+                    onEachArchived(entry.combinationKey, existingId)
+                    archivedCount++
+                } else {
+                    if (isLatest) {
+                        for (oldActiveId in activeIds.toList()) {
+                            col.document(oldActiveId).update(
+                                mapOf(
+                                    "active" to false,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                        activeIds.clear()
+                    }
+
+                    val newDocRef = col.document()
+                    val payload = mapOf(
+                        "userId" to uid,
+                        "combinationKey" to comboKey,
+                        "verseReference" to entry.verseReference.trim().take(80),
+                        "verseText" to entry.verseText.trim().take(800),
+                        "translation" to entry.translation.trim().take(20),
+                        "tailoredNote" to entry.tailoredNote.trim().take(500),
+                        "contextSummary" to entry.contextSummary.trim().take(300),
+                        "sceneId" to WallpaperScene.fromRaw(entry.sceneId).name,
+                        "motionStyle" to MotionStyle.fromRaw(entry.motionStyle).name,
+                        "paletteId" to WallpaperPalette.fromRaw(entry.paletteId).name,
+                        "favorite" to false,
+                        "active" to isLatest,
+                        "scheduledDate" to entry.scheduledDate.trim().take(20),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    newDocRef.set(payload).await()
+                    existingByKey[comboKey] = newDocRef.id
+                    if (isLatest) {
+                        activeIds.add(newDocRef.id)
+                    }
+                    onEachArchived(entry.combinationKey, newDocRef.id)
+                    archivedCount++
+                }
+            }
+
+            // Keep UserSettings.lastRotationDate aligned when a daily rotation occurred in the background
+            val lastCycle = cycles.last()
+            if (lastCycle.cycleIntervalName == CycleInterval.DAILY.name && lastCycle.scheduledDate.isNotBlank()) {
+                val userSnap = userDocRef.get().await()
+                if (userSnap.exists() && userSnap.getString("lastRotationDate") != lastCycle.scheduledDate) {
+                    userDocRef.update(
+                        mapOf(
+                            "lastRotationDate" to lastCycle.scheduledDate.trim().take(20),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            Result.success(archivedCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

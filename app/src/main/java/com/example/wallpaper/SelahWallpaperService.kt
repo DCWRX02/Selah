@@ -36,8 +36,14 @@ import com.example.data.model.VerseTextColor
 import com.example.data.model.VerseVerticalAlignment
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
+import com.example.scheduler.BackgroundCycleArchiver
 import com.example.scheduler.OfflineRotationVault
 import com.example.widget.SelahWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -57,6 +63,7 @@ class SelahWallpaperService : WallpaperService() {
     private inner class SelahLiveEngine : Engine() {
 
         private val handler = Handler(Looper.getMainLooper())
+        private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val store by lazy { ActiveWallpaperStore(applicationContext) }
         private var snapshot: ActiveWallpaperSnapshot = store.getActiveSnapshot()
         private var visible = false
@@ -127,12 +134,21 @@ class SelahWallpaperService : WallpaperService() {
                     preferredThemes = store.getCachedFeelings() + store.getCachedInterests(),
                     previousScene = previous.scene,
                     previousMotion = previous.motion,
-                    previousPalette = previous.palette
+                    previousPalette = previous.palette,
+                    cycleContextPrefix = "Screen Unlock"
                 )
-                store.saveSnapshot(next, markRotationNow = true)
+                store.recordBackgroundCycle(
+                    snapshot = next,
+                    interval = CycleInterval.ON_UNLOCK,
+                    cycledAtMillis = now
+                )
                 snapshot = store.getActiveSnapshot()
                 ensureBitmapLoaded(snapshot.scene)
                 SelahWidgetProvider.refreshAllWidgets(applicationContext)
+
+                engineScope.launch {
+                    BackgroundCycleArchiver.syncPendingCyclesToFirestore(applicationContext)
+                }
             }
         }
 
@@ -170,6 +186,7 @@ class SelahWallpaperService : WallpaperService() {
         override fun onDestroy() {
             super.onDestroy()
             handler.removeCallbacks(drawRunnable)
+            engineScope.cancel()
             store.unregisterChangeListener(prefsListener)
             if (unlockReceiverRegistered) {
                 runCatching { applicationContext.unregisterReceiver(unlockReceiver) }

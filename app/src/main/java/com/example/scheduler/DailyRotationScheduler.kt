@@ -26,7 +26,8 @@ object DailyRotationScheduler {
         hourOfDay: Int,
         minute: Int,
         enabled: Boolean,
-        cycleInterval: CycleInterval = CycleInterval.DAILY
+        cycleInterval: CycleInterval = CycleInterval.DAILY,
+        lastRotationMillis: Long = 0L
     ) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pendingIntent = buildPendingIntent(context)
@@ -38,6 +39,7 @@ object DailyRotationScheduler {
         // without needing background alarm wakeups.
         if (cycleInterval == CycleInterval.ON_UNLOCK) return
 
+        val nowMs = System.currentTimeMillis()
         val triggerAtMillis = when (cycleInterval) {
             CycleInterval.DAILY -> {
                 val now = Calendar.getInstance()
@@ -54,7 +56,8 @@ object DailyRotationScheduler {
             }
             else -> {
                 val intervalMs = cycleInterval.intervalMillis ?: (24L * 60L * 60L * 1000L)
-                System.currentTimeMillis() + intervalMs
+                val anchored = if (lastRotationMillis > 0L) lastRotationMillis + intervalMs else 0L
+                if (anchored > nowMs + 15_000L) anchored else nowMs + intervalMs
             }
         }
 

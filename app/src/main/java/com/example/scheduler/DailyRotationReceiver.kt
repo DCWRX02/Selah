@@ -17,25 +17,47 @@ import com.example.R
 import com.example.data.local.ActiveWallpaperStore
 import com.example.data.model.CycleInterval
 import com.example.widget.SelahWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Handles scheduled daily and multi-hour wallpaper + verse rotations and restores alarms on device boot.
+ * Handles scheduled daily and multi-hour wallpaper + verse rotations and restores alarms on boot.
+ * Immediately persists every cycled verse, wallpaper, and timestamp to durable local storage AND
+ * archives it to Firestore in the background so history stays complete even when the app is closed.
  */
 class DailyRotationReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        val store = ActiveWallpaperStore(context)
+        val appContext = context.applicationContext
+        val store = ActiveWallpaperStore(appContext)
         val action = intent.action
 
         if (action == Intent.ACTION_BOOT_COMPLETED) {
             DailyRotationScheduler.scheduleRotation(
-                context = context,
+                context = appContext,
                 hourOfDay = store.getRotationHour(),
                 minute = store.getRotationMinute(),
                 enabled = store.isAutoRotateEnabled(),
-                cycleInterval = store.getCycleInterval()
+                cycleInterval = store.getCycleInterval(),
+                lastRotationMillis = store.getLastRotationMillis()
             )
-            SelahWidgetProvider.refreshAllWidgets(context)
+            SelahWidgetProvider.refreshAllWidgets(appContext)
+
+            if (store.hasPendingBackgroundCycles()) {
+                val pendingResult = goAsync()
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    try {
+                        withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
+                            BackgroundCycleArchiver.syncPendingCyclesToFirestore(appContext)
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
             return
         }
 
@@ -44,7 +66,13 @@ class DailyRotationReceiver : BroadcastReceiver() {
             val interval = store.getCycleInterval()
             if (interval == CycleInterval.ON_UNLOCK) return
 
+            val now = System.currentTimeMillis()
             val previous = store.getActiveSnapshot()
+            val cyclePrefix = if (interval == CycleInterval.DAILY) {
+                "Daily Rotation"
+            } else {
+                "Auto Cycle (${interval.shortLabel})"
+            }
             val nextSnapshot = OfflineRotationVault.nextUniqueOfflineSnapshot(
                 seenKeys = store.getSeenCombinationKeys(),
                 scheduleLabel = store.getScheduleLabel(),
@@ -52,28 +80,50 @@ class DailyRotationReceiver : BroadcastReceiver() {
                 preferredThemes = store.getCachedFeelings() + store.getCachedInterests(),
                 previousScene = previous.scene,
                 previousMotion = previous.motion,
-                previousPalette = previous.palette
+                previousPalette = previous.palette,
+                cycleContextPrefix = cyclePrefix
             )
-            store.saveSnapshot(nextSnapshot, markRotationNow = true)
-            SelahWidgetProvider.refreshAllWidgets(context)
 
-            // Post arrival notification on Daily rotations; keep multi-hour cycles quiet and unobtrusive
+            // 1. Atomically persist new active verse, wallpaper, timestamp & archive queue entry on disk
+            store.recordBackgroundCycle(
+                snapshot = nextSnapshot,
+                interval = interval,
+                cycledAtMillis = now
+            )
+
+            // 2. Immediately refresh Home Screen Widgets (Live Wallpaper listens to SharedPreferences)
+            SelahWidgetProvider.refreshAllWidgets(appContext)
+
+            // 3. Post arrival notification on Daily rotations; keep multi-hour cycles quiet
             if (interval == CycleInterval.DAILY) {
                 postDailyNotificationIfAllowed(
-                    context = context,
+                    context = appContext,
                     reference = nextSnapshot.verseReference,
                     verseText = nextSnapshot.verseText
                 )
             }
 
-            // Chain the next scheduled cycle according to the user's chosen interval
+            // 4. Chain the next scheduled cycle according to the user's chosen interval
             DailyRotationScheduler.scheduleRotation(
-                context = context,
+                context = appContext,
                 hourOfDay = store.getRotationHour(),
                 minute = store.getRotationMinute(),
                 enabled = true,
-                cycleInterval = interval
+                cycleInterval = interval,
+                lastRotationMillis = now
             )
+
+            // 5. Archive directly into Firestore from the background without waiting for the UI to open
+            val pendingResult = goAsync()
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
+                        BackgroundCycleArchiver.syncPendingCyclesToFirestore(appContext)
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
         }
     }
 
@@ -132,5 +182,6 @@ class DailyRotationReceiver : BroadcastReceiver() {
     companion object {
         private const val CHANNEL_ID = "selah_daily_rotation"
         private const val NOTIFICATION_ID = 707
+        private const val BACKGROUND_SYNC_TIMEOUT_MS = 8_000L
     }
 }

@@ -14,12 +14,94 @@ import com.example.data.model.VerseTextColor
 import com.example.data.model.VerseVerticalAlignment
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Lightweight local mirror of the active verse + moving wallpaper configuration, typography,
- * layout, and cycling schedule. Read synchronously by SelahWallpaperService (Live Wallpaper),
- * SelahWidgetProvider (Home Widget), and DailyRotationReceiver (scheduled background rotation).
+ * Represents a verse + wallpaper pairing cycled in the background (via scheduled alarm or
+ * screen unlock) that is persisted durably on disk until archived into Firestore.
+ */
+data class PendingBackgroundCycle(
+    val localId: String,
+    val combinationKey: String,
+    val verseReference: String,
+    val verseText: String,
+    val translation: String,
+    val tailoredNote: String,
+    val contextSummary: String,
+    val sceneId: String,
+    val motionStyle: String,
+    val paletteId: String,
+    val scheduledDate: String,
+    val cycledAtMillis: Long,
+    val cycleIntervalName: String
+) {
+    fun toDailyPairing(userId: String, active: Boolean): DailyPairing = DailyPairing(
+        id = localId,
+        userId = userId,
+        combinationKey = combinationKey,
+        verseReference = verseReference,
+        verseText = verseText,
+        translation = translation,
+        tailoredNote = tailoredNote,
+        contextSummary = contextSummary,
+        sceneId = sceneId,
+        motionStyle = motionStyle,
+        paletteId = paletteId,
+        favorite = false,
+        active = active,
+        scheduledDate = scheduledDate
+    )
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("localId", localId)
+        put("combinationKey", combinationKey)
+        put("verseReference", verseReference)
+        put("verseText", verseText)
+        put("translation", translation)
+        put("tailoredNote", tailoredNote)
+        put("contextSummary", contextSummary)
+        put("sceneId", sceneId)
+        put("motionStyle", motionStyle)
+        put("paletteId", paletteId)
+        put("scheduledDate", scheduledDate)
+        put("cycledAtMillis", cycledAtMillis)
+        put("cycleIntervalName", cycleIntervalName)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): PendingBackgroundCycle? {
+            val key = obj.optString("combinationKey", "")
+            val ref = obj.optString("verseReference", "")
+            val text = obj.optString("verseText", "")
+            if (key.isBlank() || ref.isBlank() || text.isBlank()) return null
+            return PendingBackgroundCycle(
+                localId = obj.optString("localId", "pending_${System.currentTimeMillis()}"),
+                combinationKey = key,
+                verseReference = ref,
+                verseText = text,
+                translation = obj.optString("translation", "KJV").ifBlank { "KJV" },
+                tailoredNote = obj.optString("tailoredNote", ""),
+                contextSummary = obj.optString("contextSummary", "Auto Cycle"),
+                sceneId = WallpaperScene.fromRaw(obj.optString("sceneId", null)).name,
+                motionStyle = MotionStyle.fromRaw(obj.optString("motionStyle", null)).name,
+                paletteId = WallpaperPalette.fromRaw(obj.optString("paletteId", null)).name,
+                scheduledDate = obj.optString("scheduledDate", SelahHelpers.todayIsoDate()),
+                cycledAtMillis = obj.optLong("cycledAtMillis", System.currentTimeMillis()),
+                cycleIntervalName = obj.optString("cycleIntervalName", CycleInterval.DAILY.name)
+            )
+        }
+    }
+}
+
+/**
+ * Durable local persistence for the active verse, moving wallpaper configuration, typography,
+ * layout, cycling schedule, and background-cycled archive queue.
+ *
+ * Shared synchronously across SelahWallpaperService (Live Wallpaper), SelahWidgetProvider
+ * (Home Widget), DailyRotationReceiver (scheduled background rotation), BackgroundCycleArchiver,
+ * and SelahViewModel (in-app UI).
  */
 class ActiveWallpaperStore(context: Context) {
 
@@ -28,13 +110,18 @@ class ActiveWallpaperStore(context: Context) {
         Context.MODE_PRIVATE
     )
 
-    fun saveActivePairing(pairing: DailyPairing, settings: UserSettings?) {
+    fun saveActivePairing(
+        pairing: DailyPairing,
+        settings: UserSettings?,
+        markRotationNow: Boolean = false
+    ) {
         val scheduleLabel = settings?.formattedScheduleBadge() ?: getScheduleLabel()
         val showReflection = settings?.showReflectionOnWallpaper ?: getShowReflection()
         val updatedSeen = getSeenCombinationKeys().toMutableSet().apply {
             if (pairing.combinationKey.isNotBlank()) add(pairing.combinationKey)
         }
-        prefs.edit()
+        val now = System.currentTimeMillis()
+        val editor = prefs.edit()
             .putString(KEY_PAIRING_ID, pairing.id)
             .putString(KEY_COMBINATION_KEY, pairing.combinationKey)
             .putString(KEY_VERSE_REFERENCE, pairing.verseReference)
@@ -49,17 +136,56 @@ class ActiveWallpaperStore(context: Context) {
             .putString(KEY_SCHEDULE_LABEL, scheduleLabel)
             .putString(KEY_SCHEDULED_DATE, pairing.scheduledDate)
             .putStringSet(KEY_SEEN_COMBINATIONS, updatedSeen)
-            .putLong(KEY_REVISION, System.currentTimeMillis())
-            .apply()
+            .putBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, false)
+            .putLong(KEY_REVISION, now)
+        if (markRotationNow) {
+            editor.putLong(KEY_LAST_ROTATION_MILLIS, now)
+        }
+        editor.apply()
     }
 
-    fun saveSnapshot(snapshot: ActiveWallpaperSnapshot, markRotationNow: Boolean = true) {
+    /**
+     * Atomically persists a background-cycled verse & wallpaper (triggered by AlarmManager or
+     * screen unlock) to SharedPreferences via commit() AND appends it to the durable pending
+     * archive queue so no background cycle is ever lost or reverted when the app reopens.
+     */
+    fun recordBackgroundCycle(
+        snapshot: ActiveWallpaperSnapshot,
+        interval: CycleInterval,
+        cycledAtMillis: Long = System.currentTimeMillis()
+    ): PendingBackgroundCycle {
         val updatedSeen = getSeenCombinationKeys().toMutableSet().apply {
             if (snapshot.combinationKey.isNotBlank()) add(snapshot.combinationKey)
         }
-        val now = System.currentTimeMillis()
-        val editor = prefs.edit()
-            .putString(KEY_PAIRING_ID, snapshot.pairingId)
+        val pendingEntry = PendingBackgroundCycle(
+            localId = snapshot.pairingId.ifBlank { "bg_${cycledAtMillis}" },
+            combinationKey = snapshot.combinationKey,
+            verseReference = snapshot.verseReference,
+            verseText = snapshot.verseText,
+            translation = snapshot.translation,
+            tailoredNote = snapshot.tailoredNote,
+            contextSummary = snapshot.contextSummary,
+            sceneId = snapshot.scene.name,
+            motionStyle = snapshot.motion.name,
+            paletteId = snapshot.palette.name,
+            scheduledDate = snapshot.scheduledDate,
+            cycledAtMillis = cycledAtMillis,
+            cycleIntervalName = interval.name
+        )
+
+        val queue = getPendingBackgroundCycles().toMutableList()
+        if (queue.none { it.combinationKey == pendingEntry.combinationKey }) {
+            queue.add(pendingEntry)
+        }
+        // Keep queue bounded in extreme long-offline scenarios while preserving latest entries
+        val boundedQueue = if (queue.size > MAX_PENDING_ARCHIVE_QUEUE) {
+            queue.takeLast(MAX_PENDING_ARCHIVE_QUEUE)
+        } else {
+            queue
+        }
+
+        prefs.edit()
+            .putString(KEY_PAIRING_ID, pendingEntry.localId)
             .putString(KEY_COMBINATION_KEY, snapshot.combinationKey)
             .putString(KEY_VERSE_REFERENCE, snapshot.verseReference)
             .putString(KEY_VERSE_TEXT, snapshot.verseText)
@@ -73,11 +199,62 @@ class ActiveWallpaperStore(context: Context) {
             .putString(KEY_SCHEDULE_LABEL, snapshot.scheduleLabel)
             .putString(KEY_SCHEDULED_DATE, snapshot.scheduledDate)
             .putStringSet(KEY_SEEN_COMBINATIONS, updatedSeen)
-            .putLong(KEY_REVISION, now)
-        if (markRotationNow) {
-            editor.putLong(KEY_LAST_ROTATION_MILLIS, now)
+            .putString(KEY_PENDING_BACKGROUND_CYCLES, serializePendingQueue(boundedQueue))
+            .putBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, true)
+            .putLong(KEY_LAST_ROTATION_MILLIS, cycledAtMillis)
+            .putLong(KEY_REVISION, cycledAtMillis)
+            .commit()
+
+        return pendingEntry
+    }
+
+    fun getPendingBackgroundCycles(): List<PendingBackgroundCycle> {
+        val raw = prefs.getString(KEY_PENDING_BACKGROUND_CYCLES, null) ?: return emptyList()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    PendingBackgroundCycle.fromJson(obj)?.let { add(it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun hasPendingBackgroundCycles(): Boolean = getPendingBackgroundCycles().isNotEmpty()
+
+    fun hasUnsyncedLocalActive(): Boolean = prefs.getBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, false)
+
+    fun hasSavedPairing(): Boolean {
+        val ref = prefs.getString(KEY_VERSE_REFERENCE, null)
+        val text = prefs.getString(KEY_VERSE_TEXT, null)
+        return !ref.isNullOrBlank() && !text.isNullOrBlank()
+    }
+
+    fun getActivePairingId(): String = prefs.getString(KEY_PAIRING_ID, "") ?: ""
+
+    fun getRevision(): Long = prefs.getLong(KEY_REVISION, 0L)
+
+    /**
+     * Removes a single pending background cycle once archived to Firestore, and if it matches
+     * the currently active local pairing, binds its persisted Firestore document ID.
+     */
+    fun markPendingCycleArchived(
+        combinationKey: String,
+        firestoreDocId: String?
+    ) {
+        val remaining = getPendingBackgroundCycles().filterNot { it.combinationKey == combinationKey }
+        val currentCombo = prefs.getString(KEY_COMBINATION_KEY, "") ?: ""
+        val editor = prefs.edit()
+            .putString(KEY_PENDING_BACKGROUND_CYCLES, serializePendingQueue(remaining))
+        if (!firestoreDocId.isNullOrBlank() && currentCombo == combinationKey) {
+            editor.putString(KEY_PAIRING_ID, firestoreDocId)
         }
-        editor.apply()
+        if (remaining.isEmpty()) {
+            editor.putBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, false)
+        }
+        editor.commit()
     }
 
     fun markRotationTimestamp(timeMillis: Long = System.currentTimeMillis()) {
@@ -259,11 +436,23 @@ class ActiveWallpaperStore(context: Context) {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
+    private fun serializePendingQueue(items: List<PendingBackgroundCycle>): String {
+        val array = JSONArray()
+        items.forEach { array.put(it.toJson()) }
+        return array.toString()
+    }
+
     companion object {
         const val PREFS_NAME = "selah_active_wallpaper_store"
-        private const val KEY_PAIRING_ID = "pairing_id"
-        private const val KEY_COMBINATION_KEY = "combination_key"
-        private const val KEY_VERSE_REFERENCE = "verse_reference"
+        private const val MAX_PENDING_ARCHIVE_QUEUE = 100
+
+        const val KEY_PAIRING_ID = "pairing_id"
+        const val KEY_COMBINATION_KEY = "combination_key"
+        const val KEY_VERSE_REFERENCE = "verse_reference"
+        const val KEY_LAST_ROTATION_MILLIS = "last_rotation_millis"
+        const val KEY_PENDING_BACKGROUND_CYCLES = "pending_background_cycles"
+        const val KEY_LOCAL_ACTIVE_UNSYNCED = "local_active_unsynced"
+
         private const val KEY_VERSE_TEXT = "verse_text"
         private const val KEY_TRANSLATION = "translation"
         private const val KEY_TAILORED_NOTE = "tailored_note"
@@ -278,7 +467,6 @@ class ActiveWallpaperStore(context: Context) {
         private const val KEY_ROTATION_MINUTE = "rotation_minute"
         private const val KEY_AUTO_ROTATE = "auto_rotate"
         private const val KEY_CYCLE_INTERVAL = "cycle_interval"
-        private const val KEY_LAST_ROTATION_MILLIS = "last_rotation_millis"
         private const val KEY_PREFERRED_TRANSLATION = "preferred_translation"
         private const val KEY_SEEN_COMBINATIONS = "seen_combinations"
         private const val KEY_CACHED_FEELINGS = "cached_feelings"
@@ -291,5 +479,14 @@ class ActiveWallpaperStore(context: Context) {
         private const val KEY_CONTRAST_BACKING = "contrast_backing"
         private const val KEY_VERTICAL_ALIGNMENT = "vertical_alignment"
         private const val KEY_REVISION = "revision"
+
+        val CYCLE_CHANGE_KEYS: Set<String> = setOf(
+            KEY_PAIRING_ID,
+            KEY_COMBINATION_KEY,
+            KEY_VERSE_REFERENCE,
+            KEY_LAST_ROTATION_MILLIS,
+            KEY_PENDING_BACKGROUND_CYCLES,
+            KEY_LOCAL_ACTIVE_UNSYNCED
+        )
     }
 }
