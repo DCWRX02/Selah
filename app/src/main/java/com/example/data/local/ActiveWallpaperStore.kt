@@ -175,6 +175,7 @@ class ActiveWallpaperStore(context: Context) {
                 editor
                     .putLong(KEY_LAST_ROTATION_MILLIS, now)
                     .putString(KEY_LAST_CYCLE_BUCKET, computeCycleBucketKey(interval, hour, minute, now))
+                    .putBoolean(KEY_MISSED_CYCLE_DURING_QUIET_HOURS, false)
             }
             editor.commit()
         }
@@ -198,6 +199,68 @@ class ActiveWallpaperStore(context: Context) {
     }
 
     /**
+     * Synchronous offline Quiet Hours check used by [DailyRotationReceiver], [SelahWallpaperService],
+     * [SelahWidgetProvider], and [SelahViewModel].
+     */
+    fun isCurrentlyInQuietHours(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        return QuietHoursPolicy.isWithinQuietHoursAt(
+            enabled = isQuietHoursEnabled(),
+            startMinutes = getQuietHoursStartMinutes(),
+            endMinutes = getQuietHoursEndMinutes(),
+            timeMillis = nowMillis
+        )
+    }
+
+    fun isQuietHoursEnabled(): Boolean =
+        prefs.getBoolean(KEY_QUIET_HOURS_ENABLED, QuietHoursPolicy.DEFAULT_ENABLED)
+
+    fun getQuietHoursStartMinutes(): Int = QuietHoursPolicy.clampMinutes(
+        prefs.getInt(KEY_QUIET_HOURS_START_MINUTES, QuietHoursPolicy.DEFAULT_START_MINUTES)
+    )
+
+    fun getQuietHoursEndMinutes(): Int = QuietHoursPolicy.clampMinutes(
+        prefs.getInt(KEY_QUIET_HOURS_END_MINUTES, QuietHoursPolicy.DEFAULT_END_MINUTES)
+    )
+
+    fun hasMissedCycleDuringQuietHours(): Boolean =
+        prefs.getBoolean(KEY_MISSED_CYCLE_DURING_QUIET_HOURS, false)
+
+    fun markMissedCycleDuringQuietHours() {
+        synchronized(STORE_LOCK) {
+            if (!prefs.getBoolean(KEY_MISSED_CYCLE_DURING_QUIET_HOURS, false)) {
+                prefs.edit()
+                    .putBoolean(KEY_MISSED_CYCLE_DURING_QUIET_HOURS, true)
+                    .commit()
+            }
+        }
+    }
+
+    fun clearMissedCycleDuringQuietHours() {
+        synchronized(STORE_LOCK) {
+            if (prefs.getBoolean(KEY_MISSED_CYCLE_DURING_QUIET_HOURS, false)) {
+                prefs.edit()
+                    .putBoolean(KEY_MISSED_CYCLE_DURING_QUIET_HOURS, false)
+                    .commit()
+            }
+        }
+    }
+
+    fun saveQuietHoursConfig(
+        enabled: Boolean,
+        startMinutes: Int,
+        endMinutes: Int
+    ) {
+        synchronized(STORE_LOCK) {
+            prefs.edit()
+                .putBoolean(KEY_QUIET_HOURS_ENABLED, enabled)
+                .putInt(KEY_QUIET_HOURS_START_MINUTES, QuietHoursPolicy.clampMinutes(startMinutes))
+                .putInt(KEY_QUIET_HOURS_END_MINUTES, QuietHoursPolicy.clampMinutes(endMinutes))
+                .putLong(KEY_REVISION, System.currentTimeMillis())
+                .commit()
+        }
+    }
+
+    /**
      * Atomically commits a Gemini-crafted Tailor-prioritized pairing created during a background
      * scheduled alarm into `shownVerseIds`, active wallpaper storage, dedup guard, and the
      * Firestore archive queue.
@@ -212,6 +275,13 @@ class ActiveWallpaperStore(context: Context) {
         cycledAtMillis: Long = System.currentTimeMillis()
     ): ActiveWallpaperSnapshot? {
         synchronized(STORE_LOCK) {
+            // Defense-in-depth Quiet Hours gate: never burn a verse or archive entry during Quiet Hours
+            if (isCurrentlyInQuietHours(cycledAtMillis)) {
+                prefs.edit().putBoolean(KEY_MISSED_CYCLE_DURING_QUIET_HOURS, true).commit()
+                Log.d(TAG, "Deferring AI background commit during Quiet Hours")
+                return null
+            }
+
             val catalog = FullBibleCatalog.loadCatalogOrNull(appContext)
             ensureDeckHistoryMigratedLocked(catalog)
 
@@ -289,6 +359,7 @@ class ActiveWallpaperStore(context: Context) {
                 .putInt(KEY_SHOWN_VERSE_COUNT, newShownCount)
                 .putString(KEY_PENDING_BACKGROUND_CYCLES, serializePendingQueue(boundedQueue))
                 .putBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, true)
+                .putBoolean(KEY_MISSED_CYCLE_DURING_QUIET_HOURS, false)
                 .putString(KEY_LAST_CYCLE_BUCKET, bucketKey)
                 .putLong(KEY_LAST_ROTATION_MILLIS, cycledAtMillis)
                 .putLong(KEY_REVISION, cycledAtMillis)
@@ -305,8 +376,9 @@ class ActiveWallpaperStore(context: Context) {
      * commits synchronously BEFORE returning.
      *
      * Returns `null` (without touching active state) if:
-     * 1. The complete 31,102-verse Bible dataset could not be loaded (zero Genesis 1:1 fallback).
-     * 2. This interval/slot was already cycled (deduplicates double-triggered alarms/unlocks/resume).
+     * 1. Current local time is within Quiet Hours (marks `missedCycleDuringQuietHours = true` without burning a verse).
+     * 2. The complete 31,102-verse Bible dataset could not be loaded (zero Genesis 1:1 fallback).
+     * 3. This interval/slot was already cycled (deduplicates double-triggered alarms/unlocks/resume).
      */
     fun executeAtomicBackgroundCycle(
         interval: CycleInterval,
@@ -315,6 +387,13 @@ class ActiveWallpaperStore(context: Context) {
         tailorProfile: TailorProfile? = null
     ): ActiveWallpaperSnapshot? {
         synchronized(STORE_LOCK) {
+            // 0. Quiet Hours gate BEFORE touching VerseDeckStore, shownVerseIds, wallpaper, or Archive
+            if (isCurrentlyInQuietHours(cycledAtMillis)) {
+                prefs.edit().putBoolean(KEY_MISSED_CYCLE_DURING_QUIET_HOURS, true).commit()
+                Log.d(TAG, "Skipping background cycle during Quiet Hours; flagged missedCycleDuringQuietHours=true")
+                return null
+            }
+
             // 1. Require the complete 31,102-verse Bible dataset to be loaded—never fall back to index 0
             val catalog = FullBibleCatalog.loadCatalogOrNull(appContext)
             if (catalog == null) {
@@ -428,6 +507,7 @@ class ActiveWallpaperStore(context: Context) {
                 .putInt(KEY_SHOWN_VERSE_COUNT, popped.shownCount)
                 .putString(KEY_PENDING_BACKGROUND_CYCLES, serializePendingQueue(boundedQueue))
                 .putBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, true)
+                .putBoolean(KEY_MISSED_CYCLE_DURING_QUIET_HOURS, false)
                 .putString(KEY_LAST_CYCLE_BUCKET, bucketKey)
                 .putLong(KEY_LAST_ROTATION_MILLIS, cycledAtMillis)
                 .putLong(KEY_REVISION, cycledAtMillis)
@@ -529,12 +609,26 @@ class ActiveWallpaperStore(context: Context) {
             if (!settings.autoRotateEnabled) return false
             if (hasPendingBackgroundCycles() || hasUnsyncedLocalActive()) return false
 
+            // Never auto-craft during Quiet Hours (manual user button presses still work normally)
+            val inQuietHours = QuietHoursPolicy.isWithinQuietHoursAt(
+                enabled = settings.quietHoursEnabled,
+                startMinutes = settings.quietHoursStartClamped,
+                endMinutes = settings.quietHoursEndClamped,
+                timeMillis = nowMillis
+            )
+            if (inQuietHours) return false
+
             val interval = settings.cycleIntervalEnum
             val hour = settings.rotationHour.toInt()
             val minute = settings.rotationMinute.toInt()
             val bucketKey = computeCycleBucketKey(interval, hour, minute, nowMillis)
             val lastBucket = prefs.getString(KEY_LAST_CYCLE_BUCKET, "") ?: ""
             val lastRotationMs = prefs.getLong(KEY_LAST_ROTATION_MILLIS, 0L)
+
+            // Morning wake-up catch-up if a cycle was paused during Quiet Hours (respecting cooldown guard)
+            if (hasMissedCycleDuringQuietHours()) {
+                return !isDuplicateTriggerLocked(interval, bucketKey, lastBucket, lastRotationMs, nowMillis)
+            }
 
             return when (interval) {
                 CycleInterval.DAILY -> {
@@ -687,7 +781,10 @@ class ActiveWallpaperStore(context: Context) {
         textColor: VerseTextColor,
         autoTextColor: Boolean,
         contrastBacking: ContrastBackingStyle,
-        verticalAlignment: VerseVerticalAlignment
+        verticalAlignment: VerseVerticalAlignment,
+        quietHoursEnabled: Boolean = isQuietHoursEnabled(),
+        quietHoursStartMinutes: Int = getQuietHoursStartMinutes(),
+        quietHoursEndMinutes: Int = getQuietHoursEndMinutes()
     ) {
         synchronized(STORE_LOCK) {
             val period = if (hour >= 12) "PM" else "AM"
@@ -725,6 +822,9 @@ class ActiveWallpaperStore(context: Context) {
                 .putBoolean(KEY_AUTO_TEXT_COLOR, autoTextColor)
                 .putString(KEY_CONTRAST_BACKING, contrastBacking.name)
                 .putString(KEY_VERTICAL_ALIGNMENT, verticalAlignment.name)
+                .putBoolean(KEY_QUIET_HOURS_ENABLED, quietHoursEnabled)
+                .putInt(KEY_QUIET_HOURS_START_MINUTES, QuietHoursPolicy.clampMinutes(quietHoursStartMinutes))
+                .putInt(KEY_QUIET_HOURS_END_MINUTES, QuietHoursPolicy.clampMinutes(quietHoursEndMinutes))
                 .putLong(KEY_REVISION, System.currentTimeMillis())
                 .commit()
         }
@@ -1057,6 +1157,10 @@ class ActiveWallpaperStore(context: Context) {
         private const val KEY_AUTO_TEXT_COLOR = "auto_text_color"
         private const val KEY_CONTRAST_BACKING = "contrast_backing"
         private const val KEY_VERTICAL_ALIGNMENT = "vertical_alignment"
+        private const val KEY_QUIET_HOURS_ENABLED = "quiet_hours_enabled"
+        private const val KEY_QUIET_HOURS_START_MINUTES = "quiet_hours_start_minutes"
+        private const val KEY_QUIET_HOURS_END_MINUTES = "quiet_hours_end_minutes"
+        private const val KEY_MISSED_CYCLE_DURING_QUIET_HOURS = "missed_cycle_during_quiet_hours"
         private const val KEY_REVISION = "revision"
 
         val CYCLE_CHANGE_KEYS: Set<String> = setOf(

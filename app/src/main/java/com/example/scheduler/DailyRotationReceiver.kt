@@ -56,7 +56,11 @@ class DailyRotationReceiver : BroadcastReceiver() {
                 minute = store.getRotationMinute(),
                 enabled = store.isAutoRotateEnabled(),
                 cycleInterval = store.getCycleInterval(),
-                lastRotationMillis = store.getLastRotationMillis()
+                lastRotationMillis = store.getLastRotationMillis(),
+                quietHoursEnabled = store.isQuietHoursEnabled(),
+                quietHoursStartMinutes = store.getQuietHoursStartMinutes(),
+                quietHoursEndMinutes = store.getQuietHoursEndMinutes(),
+                hasMissedCycleDuringQuietHours = store.hasMissedCycleDuringQuietHours()
             )
             SelahWidgetProvider.refreshAllWidgets(appContext)
 
@@ -82,7 +86,20 @@ class DailyRotationReceiver : BroadcastReceiver() {
 
             val now = System.currentTimeMillis()
 
-            // Fast deduplication guard BEFORE spending any network/AI resources
+            // 0. Quiet Hours Gate BEFORE any AI call, VerseDeckStore pop, wallpaper update, or Archive write
+            if (store.isCurrentlyInQuietHours(now)) {
+                store.markMissedCycleDuringQuietHours()
+                DailyRotationScheduler.scheduleQuietHoursWakeUp(
+                    context = appContext,
+                    quietHoursEndMinutes = store.getQuietHoursEndMinutes(),
+                    nowMillis = now
+                )
+                SelahWidgetProvider.refreshAllWidgets(appContext)
+                Log.d(TAG, "Quiet Hours active — skipped scheduled rotation and scheduled wake-up catch-up.")
+                return
+            }
+
+            // Fast deduplication guard BEFORE spending any network/AI resources (respects ActiveWallpaperStore cooldowns)
             if (store.shouldSkipBackgroundTrigger(interval, now)) {
                 DailyRotationScheduler.scheduleRotation(
                     context = appContext,
@@ -90,15 +107,20 @@ class DailyRotationReceiver : BroadcastReceiver() {
                     minute = store.getRotationMinute(),
                     enabled = true,
                     cycleInterval = interval,
-                    lastRotationMillis = store.getLastRotationMillis().takeIf { it > 0L } ?: now
+                    lastRotationMillis = store.getLastRotationMillis().takeIf { it > 0L } ?: now,
+                    quietHoursEnabled = store.isQuietHoursEnabled(),
+                    quietHoursStartMinutes = store.getQuietHoursStartMinutes(),
+                    quietHoursEndMinutes = store.getQuietHoursEndMinutes(),
+                    hasMissedCycleDuringQuietHours = false
                 )
                 return
             }
 
-            val cyclePrefix = if (interval == CycleInterval.DAILY) {
-                "Daily Rotation"
-            } else {
-                "Auto Cycle (${interval.shortLabel})"
+            val isMorningCatchUp = store.hasMissedCycleDuringQuietHours()
+            val cyclePrefix = when {
+                isMorningCatchUp -> "Morning Wake-Up"
+                interval == CycleInterval.DAILY -> "Daily Rotation"
+                else -> "Auto Cycle (${interval.shortLabel})"
             }
 
             val pendingResult = goAsync()
@@ -114,9 +136,8 @@ class DailyRotationReceiver : BroadcastReceiver() {
                         calendarSignals = calendarEvents.map { it.title }
                     )
 
-                    // 1. Prioritize Tailor-driven Gemini AI crafting when online so scheduled
-                    //    cycles match the user's exact challenges, plans, feelings, interests,
-                    //    calendar events, and chosen Bible translation—with strict non-repeat check.
+                    // 1. Prioritize Tailor-driven Gemini AI crafting when online so scheduled &
+                    //    morning wake-up catch-up cycles match the user's Tailor profile & translation.
                     var nextSnapshot: ActiveWallpaperSnapshot? = tryAiTailoredBackgroundCycle(
                         appContext = appContext,
                         store = store,
@@ -127,8 +148,7 @@ class DailyRotationReceiver : BroadcastReceiver() {
                     )
 
                     // 2. Seamless offline / timeout fallback: Tailor-scored selection from the
-                    //    persisted 31,102-verse shuffle-bag deck (still prioritizing Tailor inputs
-                    //    and strictly preventing repeats or Genesis 1:1 fallbacks).
+                    //    persisted 31,102-verse shuffle-bag deck (also atomically clears missedCycleDuringQuietHours).
                     if (nextSnapshot == null) {
                         nextSnapshot = store.executeAtomicBackgroundCycle(
                             interval = interval,
@@ -145,7 +165,11 @@ class DailyRotationReceiver : BroadcastReceiver() {
                             minute = store.getRotationMinute(),
                             enabled = true,
                             cycleInterval = interval,
-                            lastRotationMillis = store.getLastRotationMillis().takeIf { it > 0L } ?: now
+                            lastRotationMillis = store.getLastRotationMillis().takeIf { it > 0L } ?: now,
+                            quietHoursEnabled = store.isQuietHoursEnabled(),
+                            quietHoursStartMinutes = store.getQuietHoursStartMinutes(),
+                            quietHoursEndMinutes = store.getQuietHoursEndMinutes(),
+                            hasMissedCycleDuringQuietHours = store.hasMissedCycleDuringQuietHours()
                         )
                         return@launch
                     }
@@ -153,8 +177,8 @@ class DailyRotationReceiver : BroadcastReceiver() {
                     // 3. Immediately refresh Home Screen Widgets (Live Wallpaper reacts via SharedPreferences)
                     SelahWidgetProvider.refreshAllWidgets(appContext)
 
-                    // 4. Post arrival notification on Daily rotations; keep multi-hour cycles quiet
-                    if (interval == CycleInterval.DAILY) {
+                    // 4. Post arrival notification on Daily rotations or Morning Wake-Up catch-up
+                    if (interval == CycleInterval.DAILY || isMorningCatchUp) {
                         postDailyNotificationIfAllowed(
                             context = appContext,
                             reference = nextSnapshot.verseReference,
@@ -162,14 +186,18 @@ class DailyRotationReceiver : BroadcastReceiver() {
                         )
                     }
 
-                    // 5. Chain the next scheduled cycle according to the user's chosen interval
+                    // 5. Chain the next scheduled cycle reset from this moment (`now`)
                     DailyRotationScheduler.scheduleRotation(
                         context = appContext,
                         hourOfDay = store.getRotationHour(),
                         minute = store.getRotationMinute(),
                         enabled = true,
                         cycleInterval = interval,
-                        lastRotationMillis = now
+                        lastRotationMillis = now,
+                        quietHoursEnabled = store.isQuietHoursEnabled(),
+                        quietHoursStartMinutes = store.getQuietHoursStartMinutes(),
+                        quietHoursEndMinutes = store.getQuietHoursEndMinutes(),
+                        hasMissedCycleDuringQuietHours = false
                     )
 
                     // 6. Archive directly into Firestore from the background without waiting for UI

@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -29,12 +31,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -70,6 +74,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.CalendarContextReader
+import com.example.data.local.QuietHoursPolicy
 import com.example.data.model.BibleTranslation
 import com.example.data.model.CycleInterval
 import com.example.data.model.SelahHelpers
@@ -95,7 +100,15 @@ fun TailorScreen(
         calendarContextEnabled: Boolean,
         autoRotateEnabled: Boolean,
         showReflectionOnWallpaper: Boolean,
+        quietHoursEnabled: Boolean,
+        quietHoursStartMinutes: Int,
+        quietHoursEndMinutes: Int,
         craftImmediately: Boolean
+    ) -> Unit,
+    onSaveQuietHours: (
+        enabled: Boolean,
+        startMinutes: Int,
+        endMinutes: Int
     ) -> Unit,
     onRefreshCalendar: () -> Unit,
     onShowSnackbar: (String) -> Unit,
@@ -116,8 +129,13 @@ fun TailorScreen(
     var calendarEnabled by remember(s.calendarContextEnabled) { mutableStateOf(s.calendarContextEnabled) }
     var autoRotateEnabled by remember(s.autoRotateEnabled) { mutableStateOf(s.autoRotateEnabled) }
     var showReflectionOnWallpaper by remember(s.showReflectionOnWallpaper) { mutableStateOf(s.showReflectionOnWallpaper) }
+    var quietHoursEnabled by remember(s.quietHoursEnabled) { mutableStateOf(s.quietHoursEnabled) }
+    var quietHoursStartMinutes by remember(s.quietHoursStartMinutes) { mutableIntStateOf(s.quietHoursStartClamped) }
+    var quietHoursEndMinutes by remember(s.quietHoursEndMinutes) { mutableIntStateOf(s.quietHoursEndClamped) }
 
     var showTimePickerDialog by remember { mutableStateOf(false) }
+    var showQuietStartPickerDialog by remember { mutableStateOf(false) }
+    var showQuietEndPickerDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
 
     val calendarPermissionLauncher = rememberLauncherForActivityResult(
@@ -503,6 +521,151 @@ fun TailorScreen(
                             )
                         }
                     }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                    // Quiet Hours / Sleep Pause
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Quiet Hours (Pause Cycling)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Pauses scheduled & unlock cycles while you sleep, then catches up with one tailored verse when you wake.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = quietHoursEnabled,
+                            onCheckedChange = { enabled ->
+                                quietHoursEnabled = enabled
+                                onSaveQuietHours(enabled, quietHoursStartMinutes, quietHoursEndMinutes)
+                            },
+                            modifier = Modifier.testTag("quiet_hours_switch")
+                        )
+                    }
+
+                    AnimatedVisibility(visible = quietHoursEnabled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 64.dp)
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                            MaterialTheme.shapes.medium
+                                        )
+                                        .clickable { showQuietStartPickerDialog = true }
+                                        .testTag("quiet_hours_start_button")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Bedtime,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Start Time",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = QuietHoursPolicy.formatMinutes(quietHoursStartMinutes),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 64.dp)
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                            MaterialTheme.shapes.medium
+                                        )
+                                        .clickable { showQuietEndPickerDialog = true }
+                                        .testTag("quiet_hours_end_button")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.WbTwilight,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "End Time",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = QuietHoursPolicy.formatMinutes(quietHoursEndMinutes),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+
+                            val rangeLabel = if (QuietHoursPolicy.isOvernightRange(quietHoursStartMinutes, quietHoursEndMinutes)) {
+                                "Paused overnight · ${QuietHoursPolicy.formatMinutes(quietHoursStartMinutes)} – ${QuietHoursPolicy.formatMinutes(quietHoursEndMinutes)} · Wakes with 1 fresh verse (manual crafting stays available anytime)."
+                            } else {
+                                "Paused daily · ${QuietHoursPolicy.formatMinutes(quietHoursStartMinutes)} – ${QuietHoursPolicy.formatMinutes(quietHoursEndMinutes)} · Catches up with 1 fresh verse once Quiet Hours end (manual crafting stays available anytime)."
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = rangeLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(
@@ -580,6 +743,9 @@ fun TailorScreen(
                             calendarEnabled,
                             autoRotateEnabled,
                             showReflectionOnWallpaper,
+                            quietHoursEnabled,
+                            quietHoursStartMinutes,
+                            quietHoursEndMinutes,
                             true
                         )
                     },
@@ -620,6 +786,9 @@ fun TailorScreen(
                             calendarEnabled,
                             autoRotateEnabled,
                             showReflectionOnWallpaper,
+                            quietHoursEnabled,
+                            quietHoursStartMinutes,
+                            quietHoursEndMinutes,
                             false
                         )
                     },
@@ -768,6 +937,98 @@ fun TailorScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showTimePickerDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showQuietStartPickerDialog) {
+        val startPickerState = rememberTimePickerState(
+            initialHour = QuietHoursPolicy.hourOf(quietHoursStartMinutes),
+            initialMinute = QuietHoursPolicy.minuteOf(quietHoursStartMinutes),
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showQuietStartPickerDialog = false },
+            title = {
+                Text(
+                    text = "Quiet Hours Start Time",
+                    style = MaterialTheme.typography.headlineMedium
+                )
+            },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TimePicker(state = startPickerState)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val updatedStart = QuietHoursPolicy.toMinutesOfDay(
+                            startPickerState.hour,
+                            startPickerState.minute
+                        )
+                        quietHoursStartMinutes = updatedStart
+                        showQuietStartPickerDialog = false
+                        onSaveQuietHours(quietHoursEnabled, updatedStart, quietHoursEndMinutes)
+                    },
+                    modifier = Modifier.testTag("confirm_quiet_start_picker_button")
+                ) {
+                    Text("Set Start")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuietStartPickerDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showQuietEndPickerDialog) {
+        val endPickerState = rememberTimePickerState(
+            initialHour = QuietHoursPolicy.hourOf(quietHoursEndMinutes),
+            initialMinute = QuietHoursPolicy.minuteOf(quietHoursEndMinutes),
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showQuietEndPickerDialog = false },
+            title = {
+                Text(
+                    text = "Quiet Hours End Time",
+                    style = MaterialTheme.typography.headlineMedium
+                )
+            },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TimePicker(state = endPickerState)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val updatedEnd = QuietHoursPolicy.toMinutesOfDay(
+                            endPickerState.hour,
+                            endPickerState.minute
+                        )
+                        quietHoursEndMinutes = updatedEnd
+                        showQuietEndPickerDialog = false
+                        onSaveQuietHours(quietHoursEnabled, quietHoursStartMinutes, updatedEnd)
+                    },
+                    modifier = Modifier.testTag("confirm_quiet_end_picker_button")
+                ) {
+                    Text("Set End")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuietEndPickerDialog = false }) {
                     Text("Cancel")
                 }
             }

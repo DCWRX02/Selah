@@ -161,6 +161,9 @@ service cloud.firestore {
         'autoTextColor',
         'contrastBacking',
         'verticalAlignment',
+        'quietHoursEnabled',
+        'quietHoursStartMinutes',
+        'quietHoursEndMinutes',
         'createdAt',
         'updatedAt'
       ]) &&
@@ -186,6 +189,9 @@ service cloud.firestore {
       (!('autoTextColor' in data) || data.autoTextColor is bool) &&
       (!('contrastBacking' in data) || isValidContrastBacking(data.contrastBacking)) &&
       (!('verticalAlignment' in data) || isValidVerticalAlignment(data.verticalAlignment)) &&
+      (!('quietHoursEnabled' in data) || data.quietHoursEnabled is bool) &&
+      (!('quietHoursStartMinutes' in data) || (data.quietHoursStartMinutes is int && data.quietHoursStartMinutes >= 0 && data.quietHoursStartMinutes <= 1439)) &&
+      (!('quietHoursEndMinutes' in data) || (data.quietHoursEndMinutes is int && data.quietHoursEndMinutes >= 0 && data.quietHoursEndMinutes <= 1439)) &&
       data.createdAt is timestamp && data.createdAt <= request.time &&
       data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -279,6 +285,9 @@ service cloud.firestore {
                            'autoTextColor',
                            'contrastBacking',
                            'verticalAlignment',
+                           'quietHoursEnabled',
+                           'quietHoursStartMinutes',
+                           'quietHoursEndMinutes',
                            'updatedAt'
                          ])
                        );

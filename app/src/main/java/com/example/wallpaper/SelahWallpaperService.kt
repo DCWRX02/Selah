@@ -26,24 +26,32 @@ import android.view.SurfaceHolder
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
+import com.example.data.firebase.SelahAiService
+import com.example.data.firebase.configureAppCheck
 import com.example.data.local.ActiveWallpaperStore
 import com.example.data.local.CalendarContextReader
 import com.example.data.model.ActiveWallpaperSnapshot
 import com.example.data.model.ContrastBackingStyle
 import com.example.data.model.CycleInterval
 import com.example.data.model.MotionStyle
+import com.example.data.model.UserSettings
 import com.example.data.model.VerseFontStyle
 import com.example.data.model.VerseTextColor
 import com.example.data.model.VerseVerticalAlignment
 import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
 import com.example.scheduler.BackgroundCycleArchiver
+import com.example.scheduler.DailyRotationScheduler
 import com.example.widget.SelahWidgetProvider
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -73,6 +81,7 @@ class SelahWallpaperService : WallpaperService() {
         private var cachedBitmap: Bitmap? = null
         private var lastUnlockCycleMs = 0L
         private var unlockReceiverRegistered = false
+        private val catchUpInFlight = AtomicBoolean(false)
 
         private val typefaceCache = mutableMapOf<VerseFontStyle, Typeface>()
 
@@ -127,25 +136,123 @@ class SelahWallpaperService : WallpaperService() {
                 if (intent?.action != Intent.ACTION_USER_PRESENT) return
                 if (isPreview) return
                 if (!store.isAutoRotateEnabled()) return
-                if (store.getCycleInterval() != CycleInterval.ON_UNLOCK) return
 
+                val interval = store.getCycleInterval()
                 val now = System.currentTimeMillis()
+
+                // 1. Quiet Hours gate: never burn a verse, call AI, or write to Archive during sleep
+                if (store.isCurrentlyInQuietHours(now)) {
+                    if (interval == CycleInterval.ON_UNLOCK) {
+                        store.markMissedCycleDuringQuietHours()
+                    }
+                    SelahWidgetProvider.refreshAllWidgets(applicationContext)
+                    return
+                }
+
+                // 2. Outside Quiet Hours: run either for ON_UNLOCK mode OR for a single Morning
+                //    Wake-Up catch-up when a cycle was paused during Quiet Hours.
+                val isMorningCatchUp = store.hasMissedCycleDuringQuietHours()
+                if (interval != CycleInterval.ON_UNLOCK && !isMorningCatchUp) return
+
                 if (now - lastUnlockCycleMs < UNLOCK_DEBOUNCE_MS) return
+                if (store.shouldSkipBackgroundTrigger(interval, now)) return
                 lastUnlockCycleMs = now
 
-                val calendarTitles = if (
+                val calendarEvents = if (
                     store.isCalendarContextEnabled() &&
                     CalendarContextReader.hasCalendarPermission(applicationContext)
                 ) {
-                    CalendarContextReader.readUpcomingEvents(applicationContext).map { it.title }
+                    CalendarContextReader.readUpcomingEvents(applicationContext)
                 } else {
                     emptyList()
                 }
-                val tailorProfile = store.getCachedTailorProfile(calendarSignals = calendarTitles)
+                val tailorProfile = store.getCachedTailorProfile(
+                    calendarSignals = calendarEvents.map { it.title }
+                )
 
+                // Morning wake-up catch-up for a scheduled interval: attempt Tailor-prioritized AI
+                // crafting first (offline fallback to Tailor-scored deck) and reset interval timer.
+                if (isMorningCatchUp && interval != CycleInterval.ON_UNLOCK) {
+                    if (!catchUpInFlight.compareAndSet(false, true)) return
+                    engineScope.launch {
+                        try {
+                            var fresh: ActiveWallpaperSnapshot? = withTimeoutOrNull(12_000L) {
+                                runCatching {
+                                    configureAppCheck(applicationContext, null)
+                                    val userId = runCatching { Firebase.auth.currentUser?.uid }.getOrNull().orEmpty()
+                                    val previous = store.getActiveSnapshotOrNull()
+                                    val settings = UserSettings(
+                                        userId = userId,
+                                        translation = tailorProfile.translation,
+                                        currentFeelings = tailorProfile.feelings,
+                                        challenges = tailorProfile.challenges,
+                                        plans = tailorProfile.plans,
+                                        interests = tailorProfile.interests,
+                                        recentInteractions = tailorProfile.recentInteractions,
+                                        calendarContextEnabled = tailorProfile.calendarContextEnabled
+                                    )
+                                    val crafted = SelahAiService().craftTailoredPairing(
+                                        userId = userId,
+                                        settings = settings,
+                                        upcomingCalendar = calendarEvents,
+                                        seenCombinationKeys = store.getSeenCombinationKeys(),
+                                        seenReferences = store.getRecentShownReferences(limit = 120),
+                                        previousScene = previous?.scene,
+                                        previousMotion = previous?.motion,
+                                        previousPalette = previous?.palette,
+                                        suggestedUnseenReferences = store.peekUpcomingUnseenReferences(8, tailorProfile)
+                                    )
+                                    store.commitAiBackgroundPairing(
+                                        pairing = crafted,
+                                        interval = interval,
+                                        cycledAtMillis = now
+                                    )
+                                }.getOrNull()
+                            }
+
+                            if (fresh == null && store.hasMissedCycleDuringQuietHours()) {
+                                fresh = store.executeAtomicBackgroundCycle(
+                                    interval = interval,
+                                    cycleContextPrefix = "Morning Wake-Up",
+                                    cycledAtMillis = now,
+                                    tailorProfile = tailorProfile
+                                )
+                            }
+
+                            val committed = fresh ?: return@launch
+                            handler.post {
+                                snapshot = committed
+                                ensureBitmapLoaded(committed.scene)
+                                if (visible) {
+                                    drawFrame()
+                                }
+                            }
+                            // Reset the interval timer from this morning wake-up moment
+                            DailyRotationScheduler.scheduleRotation(
+                                context = applicationContext,
+                                hourOfDay = store.getRotationHour(),
+                                minute = store.getRotationMinute(),
+                                enabled = true,
+                                cycleInterval = interval,
+                                lastRotationMillis = now,
+                                quietHoursEnabled = store.isQuietHoursEnabled(),
+                                quietHoursStartMinutes = store.getQuietHoursStartMinutes(),
+                                quietHoursEndMinutes = store.getQuietHoursEndMinutes(),
+                                hasMissedCycleDuringQuietHours = false
+                            )
+                            SelahWidgetProvider.refreshAllWidgets(applicationContext)
+                            BackgroundCycleArchiver.syncPendingCyclesToFirestore(applicationContext)
+                        } finally {
+                            catchUpInFlight.set(false)
+                        }
+                    }
+                    return
+                }
+
+                // Instant Tailor-prioritized unlock rotation (also handles ON_UNLOCK morning catch-up)
                 val fresh = store.executeAtomicBackgroundCycle(
                     interval = CycleInterval.ON_UNLOCK,
-                    cycleContextPrefix = "Screen Unlock",
+                    cycleContextPrefix = if (isMorningCatchUp) "Morning Wake-Up" else "Screen Unlock",
                     cycledAtMillis = now,
                     tailorProfile = tailorProfile
                 ) ?: return

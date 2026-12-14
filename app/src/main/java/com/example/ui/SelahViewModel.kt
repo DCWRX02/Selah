@@ -11,6 +11,7 @@ import com.example.data.local.ActiveWallpaperStore
 import com.example.data.local.CalendarContextReader
 import com.example.data.local.FullBibleCatalog
 import com.example.data.local.PendingBackgroundCycle
+import com.example.data.local.QuietHoursPolicy
 import com.example.data.local.TailorContextMatcher
 import com.example.data.local.TailorProfile
 import com.example.data.local.UpcomingCalendarSignal
@@ -163,7 +164,10 @@ class SelahViewModel(
         textColorId = localStore.getTextColor().name,
         autoTextColor = localStore.isAutoTextColor(),
         contrastBacking = localStore.getContrastBacking().name,
-        verticalAlignment = localStore.getVerticalAlignment().name
+        verticalAlignment = localStore.getVerticalAlignment().name,
+        quietHoursEnabled = localStore.isQuietHoursEnabled(),
+        quietHoursStartMinutes = localStore.getQuietHoursStartMinutes().toLong(),
+        quietHoursEndMinutes = localStore.getQuietHoursEndMinutes().toLong()
     )
 
     private fun readLocalCycleState(): LocalCycleState = LocalCycleState(
@@ -327,6 +331,17 @@ class SelahViewModel(
         _localCycleState.value = readLocalCycleState()
         refreshCalendarSignals()
         syncPendingBackgroundCycles()
+        SelahWidgetProvider.refreshAllWidgets(appContext)
+
+        // Morning wake-up catch-up if user opens Rheme right after Quiet Hours ended
+        val current = uiState.value
+        if (current.isCloudSynced &&
+            !current.isCrafting &&
+            localStore.hasMissedCycleDuringQuietHours() &&
+            localStore.isIntervalDueForAutoCraft(current.settings)
+        ) {
+            craftNewTailoredPairing(markAsDailyRotation = true)
+        }
     }
 
     private fun syncPendingBackgroundCycles() {
@@ -375,7 +390,10 @@ class SelahViewModel(
                     textColor = settings.textColorEnum,
                     autoTextColor = settings.autoTextColor,
                     contrastBacking = settings.contrastBackingEnum,
-                    verticalAlignment = settings.verticalAlignmentEnum
+                    verticalAlignment = settings.verticalAlignmentEnum,
+                    quietHoursEnabled = settings.quietHoursEnabled,
+                    quietHoursStartMinutes = settings.quietHoursStartClamped,
+                    quietHoursEndMinutes = settings.quietHoursEndClamped
                 )
                 if (configSig != lastMirroredConfigSignature) {
                     lastMirroredConfigSignature = configSig
@@ -398,8 +416,12 @@ class SelahViewModel(
                         textColor = configSig.textColor,
                         autoTextColor = configSig.autoTextColor,
                         contrastBacking = configSig.contrastBacking,
-                        verticalAlignment = configSig.verticalAlignment
+                        verticalAlignment = configSig.verticalAlignment,
+                        quietHoursEnabled = configSig.quietHoursEnabled,
+                        quietHoursStartMinutes = configSig.quietHoursStartMinutes,
+                        quietHoursEndMinutes = configSig.quietHoursEndMinutes
                     )
+                    SelahWidgetProvider.refreshAllWidgets(appContext)
                 }
 
                 localStore.syncSeenKeys(state.pairings.map { it.combinationKey })
@@ -417,7 +439,10 @@ class SelahViewModel(
                     minute = settings.rotationMinute.toInt(),
                     enabled = settings.autoRotateEnabled,
                     cycleInterval = settings.cycleIntervalEnum,
-                    lastRotationMillis = lastRotationMs
+                    lastRotationMillis = lastRotationMs,
+                    quietHoursEnabled = settings.quietHoursEnabled,
+                    quietHoursStartMinutes = settings.quietHoursStartClamped,
+                    quietHoursEndMinutes = settings.quietHoursEndClamped
                 )
                 if (schedSig != lastScheduledSignature) {
                     lastScheduledSignature = schedSig
@@ -427,7 +452,11 @@ class SelahViewModel(
                         minute = schedSig.minute,
                         enabled = schedSig.enabled,
                         cycleInterval = schedSig.cycleInterval,
-                        lastRotationMillis = schedSig.lastRotationMillis
+                        lastRotationMillis = schedSig.lastRotationMillis,
+                        quietHoursEnabled = schedSig.quietHoursEnabled,
+                        quietHoursStartMinutes = schedSig.quietHoursStartMinutes,
+                        quietHoursEndMinutes = schedSig.quietHoursEndMinutes,
+                        hasMissedCycleDuringQuietHours = localStore.hasMissedCycleDuringQuietHours()
                     )
                 }
 
@@ -649,7 +678,10 @@ class SelahViewModel(
                             textColor = settings.textColorEnum,
                             autoTextColor = settings.autoTextColor,
                             contrastBacking = settings.contrastBackingEnum,
-                            verticalAlignment = settings.verticalAlignmentEnum
+                            verticalAlignment = settings.verticalAlignmentEnum,
+                            quietHoursEnabled = settings.quietHoursEnabled,
+                            quietHoursStartMinutes = settings.quietHoursStartClamped,
+                            quietHoursEndMinutes = settings.quietHoursEndClamped
                         )
                     }
                     _transientState.update {
@@ -786,6 +818,63 @@ class SelahViewModel(
         }
     }
 
+    fun saveQuietHours(
+        enabled: Boolean,
+        startMinutes: Int,
+        endMinutes: Int
+    ) {
+        val clampedStart = QuietHoursPolicy.clampMinutes(startMinutes)
+        val clampedEnd = QuietHoursPolicy.clampMinutes(endMinutes)
+        localStore.saveQuietHoursConfig(
+            enabled = enabled,
+            startMinutes = clampedStart,
+            endMinutes = clampedEnd
+        )
+        SelahWidgetProvider.refreshAllWidgets(appContext)
+        viewModelScope.launch {
+            val current = uiState.value.settings
+            DailyRotationScheduler.scheduleRotation(
+                context = appContext,
+                hourOfDay = current.rotationHour.toInt(),
+                minute = current.rotationMinute.toInt(),
+                enabled = current.autoRotateEnabled,
+                cycleInterval = current.cycleIntervalEnum,
+                lastRotationMillis = localStore.getLastRotationMillis(),
+                quietHoursEnabled = enabled,
+                quietHoursStartMinutes = clampedStart,
+                quietHoursEndMinutes = clampedEnd,
+                hasMissedCycleDuringQuietHours = localStore.hasMissedCycleDuringQuietHours()
+            )
+            repository.updateUserSettings(
+                userId = currentUserId,
+                displayName = current.displayName.ifBlank { defaultDisplayName },
+                rotationHour = current.rotationHour.toInt(),
+                rotationMinute = current.rotationMinute.toInt(),
+                translation = BibleTranslation.fromRaw(current.translation),
+                currentFeelings = current.currentFeelings,
+                challenges = current.challenges,
+                plans = current.plans,
+                interests = current.interests,
+                recentInteractions = current.recentInteractions,
+                calendarContextEnabled = current.calendarContextEnabled,
+                autoRotateEnabled = current.autoRotateEnabled,
+                showReflectionOnWallpaper = current.showReflectionOnWallpaper,
+                lastRotationDate = current.lastRotationDate,
+                cycleInterval = current.cycleIntervalEnum,
+                fontStyle = current.fontStyleEnum,
+                autoFontStyle = current.autoFontStyle,
+                fontScale = current.fontScale,
+                textColor = current.textColorEnum,
+                autoTextColor = current.autoTextColor,
+                contrastBacking = current.contrastBackingEnum,
+                verticalAlignment = current.verticalAlignmentEnum,
+                quietHoursEnabled = enabled,
+                quietHoursStartMinutes = clampedStart,
+                quietHoursEndMinutes = clampedEnd
+            )
+        }
+    }
+
     fun savePersonalContextAndSchedule(
         rotationHour: Int,
         rotationMinute: Int,
@@ -799,12 +888,17 @@ class SelahViewModel(
         calendarContextEnabled: Boolean,
         autoRotateEnabled: Boolean,
         showReflectionOnWallpaper: Boolean,
+        quietHoursEnabled: Boolean = uiState.value.settings.quietHoursEnabled,
+        quietHoursStartMinutes: Int = uiState.value.settings.quietHoursStartClamped,
+        quietHoursEndMinutes: Int = uiState.value.settings.quietHoursEndClamped,
         craftImmediately: Boolean = false
     ) {
         viewModelScope.launch {
             _transientState.update { it.copy(isSavingSettings = true, errorMessage = null) }
             val current = uiState.value.settings
             val intervalChanged = current.cycleIntervalEnum != cycleInterval
+            val clampedQuietStart = QuietHoursPolicy.clampMinutes(quietHoursStartMinutes)
+            val clampedQuietEnd = QuietHoursPolicy.clampMinutes(quietHoursEndMinutes)
             val updatedSettings = current.copy(
                 displayName = current.displayName.ifBlank { defaultDisplayName },
                 rotationHour = rotationHour.toLong(),
@@ -818,10 +912,13 @@ class SelahViewModel(
                 calendarContextEnabled = calendarContextEnabled,
                 autoRotateEnabled = autoRotateEnabled,
                 showReflectionOnWallpaper = showReflectionOnWallpaper,
-                cycleInterval = cycleInterval.name
+                cycleInterval = cycleInterval.name,
+                quietHoursEnabled = quietHoursEnabled,
+                quietHoursStartMinutes = clampedQuietStart.toLong(),
+                quietHoursEndMinutes = clampedQuietEnd.toLong()
             )
-            // Immediately persist all Tailor inputs locally so background alarms & instant crafting
-            // use the user's newest feelings, challenges, plans, interests, and interactions right away.
+            // Immediately persist all Tailor & Quiet Hours settings locally so background alarms
+            // and instant crafting use the user's newest preferences right away.
             localStore.saveScheduleConfig(
                 hour = rotationHour,
                 minute = rotationMinute,
@@ -841,8 +938,12 @@ class SelahViewModel(
                 textColor = current.textColorEnum,
                 autoTextColor = current.autoTextColor,
                 contrastBacking = current.contrastBackingEnum,
-                verticalAlignment = current.verticalAlignmentEnum
+                verticalAlignment = current.verticalAlignmentEnum,
+                quietHoursEnabled = quietHoursEnabled,
+                quietHoursStartMinutes = clampedQuietStart,
+                quietHoursEndMinutes = clampedQuietEnd
             )
+            SelahWidgetProvider.refreshAllWidgets(appContext)
             val res = repository.updateUserSettings(
                 userId = currentUserId,
                 displayName = updatedSettings.displayName,
@@ -865,7 +966,10 @@ class SelahViewModel(
                 textColor = current.textColorEnum,
                 autoTextColor = current.autoTextColor,
                 contrastBacking = current.contrastBackingEnum,
-                verticalAlignment = current.verticalAlignmentEnum
+                verticalAlignment = current.verticalAlignmentEnum,
+                quietHoursEnabled = quietHoursEnabled,
+                quietHoursStartMinutes = clampedQuietStart,
+                quietHoursEndMinutes = clampedQuietEnd
             )
             res.onSuccess {
                 if (intervalChanged && cycleInterval.intervalMillis != null) {
@@ -881,6 +985,7 @@ class SelahViewModel(
                 if (craftImmediately) {
                     // Pass updatedSettings directly so crafting never races ahead of Firestore's
                     // snapshot listener and is 100% guaranteed to use the freshly entered Tailor inputs.
+                    // Manual crafting always works even during Quiet Hours.
                     craftNewTailoredPairing(
                         markAsDailyRotation = false,
                         settingsOverride = updatedSettings
@@ -987,7 +1092,10 @@ class SelahViewModel(
         val textColor: VerseTextColor,
         val autoTextColor: Boolean,
         val contrastBacking: ContrastBackingStyle,
-        val verticalAlignment: VerseVerticalAlignment
+        val verticalAlignment: VerseVerticalAlignment,
+        val quietHoursEnabled: Boolean,
+        val quietHoursStartMinutes: Int,
+        val quietHoursEndMinutes: Int
     )
 
     private data class ScheduleSignature(
@@ -995,7 +1103,10 @@ class SelahViewModel(
         val minute: Int,
         val enabled: Boolean,
         val cycleInterval: CycleInterval,
-        val lastRotationMillis: Long
+        val lastRotationMillis: Long,
+        val quietHoursEnabled: Boolean,
+        val quietHoursStartMinutes: Int,
+        val quietHoursEndMinutes: Int
     )
 
     private data class TransientUiState(

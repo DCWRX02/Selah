@@ -11,6 +11,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import com.example.R
+import com.example.data.local.QuietHoursPolicy
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -282,6 +283,9 @@ data class UserSettings(
     val autoTextColor: Boolean = true,
     val contrastBacking: String = ContrastBackingStyle.SHADOW.name,
     val verticalAlignment: String = VerseVerticalAlignment.CENTER.name,
+    val quietHoursEnabled: Boolean = QuietHoursPolicy.DEFAULT_ENABLED,
+    val quietHoursStartMinutes: Long = QuietHoursPolicy.DEFAULT_START_MINUTES.toLong(),
+    val quietHoursEndMinutes: Long = QuietHoursPolicy.DEFAULT_END_MINUTES.toLong(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -291,6 +295,8 @@ data class UserSettings(
     val textColorEnum: VerseTextColor get() = VerseTextColor.fromRaw(textColorId)
     val contrastBackingEnum: ContrastBackingStyle get() = ContrastBackingStyle.fromRaw(contrastBacking)
     val verticalAlignmentEnum: VerseVerticalAlignment get() = VerseVerticalAlignment.fromRaw(verticalAlignment)
+    val quietHoursStartClamped: Int get() = QuietHoursPolicy.clampMinutes(quietHoursStartMinutes.toInt())
+    val quietHoursEndClamped: Int get() = QuietHoursPolicy.clampMinutes(quietHoursEndMinutes.toInt())
 
     fun formattedScheduleTime(): String {
         val h24 = rotationHour.toInt().coerceIn(0, 23)

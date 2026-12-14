@@ -275,7 +275,7 @@ private fun SelahTabContent(
             uiState = uiState,
             userEmail = userEmail,
             contentBottomPadding = contentBottomPadding,
-            onSavePreferences = { h, min, interval, tr, feelings, chal, plans, interests, inter, cal, autoRot, showRefl, craftNow ->
+            onSavePreferences = { h, min, interval, tr, feelings, chal, plans, interests, inter, cal, autoRot, showRefl, quietEnabled, quietStart, quietEnd, craftNow ->
                 viewModel.savePersonalContextAndSchedule(
                     rotationHour = h,
                     rotationMinute = min,
@@ -289,11 +289,21 @@ private fun SelahTabContent(
                     calendarContextEnabled = cal,
                     autoRotateEnabled = autoRot,
                     showReflectionOnWallpaper = showRefl,
+                    quietHoursEnabled = quietEnabled,
+                    quietHoursStartMinutes = quietStart,
+                    quietHoursEndMinutes = quietEnd,
                     craftImmediately = craftNow
                 )
                 if (craftNow) {
                     onNavigateToTab(SelahTab.TODAY)
                 }
+            },
+            onSaveQuietHours = { enabled, startMin, endMin ->
+                viewModel.saveQuietHours(
+                    enabled = enabled,
+                    startMinutes = startMin,
+                    endMinutes = endMin
+                )
             },
             onRefreshCalendar = { viewModel.refreshCalendarSignals() },
             onShowSnackbar = onShowSnackbar,

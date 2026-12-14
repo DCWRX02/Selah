@@ -12,6 +12,7 @@ import android.widget.RemoteViews
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.ActiveWallpaperStore
+import com.example.data.local.QuietHoursPolicy
 import com.example.data.model.SelahHelpers
 
 /**
@@ -80,9 +81,14 @@ class SelahWidgetProvider : AppWidgetProvider() {
                 R.id.widget_verse_reference,
                 if (hasVerse) "${snapshot.verseReference} · ${snapshot.translation}" else "Rheme"
             )
+            val scheduleText = if (store.isAutoRotateEnabled() && store.isCurrentlyInQuietHours()) {
+                "Quiet until ${QuietHoursPolicy.formatMinutes(store.getQuietHoursEndMinutes())}"
+            } else {
+                snapshot.scheduleLabel
+            }
             views.setTextViewText(
                 R.id.widget_schedule_badge,
-                snapshot.scheduleLabel
+                scheduleText
             )
 
             // Tapping the widget opens Rheme

@@ -3,6 +3,7 @@ package com.example.data.firebase
 import android.content.Context
 import com.example.R
 import com.example.data.local.PendingBackgroundCycle
+import com.example.data.local.QuietHoursPolicy
 import com.example.data.model.BibleTranslation
 import com.example.data.model.ContrastBackingStyle
 import com.example.data.model.CycleInterval
@@ -138,6 +139,9 @@ class SelahFirestoreRepository(
                     "autoTextColor" to true,
                     "contrastBacking" to ContrastBackingStyle.SHADOW.name,
                     "verticalAlignment" to VerseVerticalAlignment.CENTER.name,
+                    "quietHoursEnabled" to QuietHoursPolicy.DEFAULT_ENABLED,
+                    "quietHoursStartMinutes" to QuietHoursPolicy.DEFAULT_START_MINUTES.toLong(),
+                    "quietHoursEndMinutes" to QuietHoursPolicy.DEFAULT_END_MINUTES.toLong(),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -174,7 +178,10 @@ class SelahFirestoreRepository(
         textColor: VerseTextColor = VerseTextColor.WARM_IVORY,
         autoTextColor: Boolean = true,
         contrastBacking: ContrastBackingStyle = ContrastBackingStyle.SHADOW,
-        verticalAlignment: VerseVerticalAlignment = VerseVerticalAlignment.CENTER
+        verticalAlignment: VerseVerticalAlignment = VerseVerticalAlignment.CENTER,
+        quietHoursEnabled: Boolean = QuietHoursPolicy.DEFAULT_ENABLED,
+        quietHoursStartMinutes: Int = QuietHoursPolicy.DEFAULT_START_MINUTES,
+        quietHoursEndMinutes: Int = QuietHoursPolicy.DEFAULT_END_MINUTES
     ): Result<Unit> {
         val docPath = "users/$userId"
         return try {
@@ -205,6 +212,9 @@ class SelahFirestoreRepository(
                 "autoTextColor" to autoTextColor,
                 "contrastBacking" to contrastBacking.name,
                 "verticalAlignment" to verticalAlignment.name,
+                "quietHoursEnabled" to quietHoursEnabled,
+                "quietHoursStartMinutes" to QuietHoursPolicy.clampMinutes(quietHoursStartMinutes).toLong(),
+                "quietHoursEndMinutes" to QuietHoursPolicy.clampMinutes(quietHoursEndMinutes).toLong(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             val snapshot = docRef.get().await()
@@ -272,6 +282,9 @@ class SelahFirestoreRepository(
                     "showReflectionOnWallpaper" to false,
                     "lastRotationDate" to "",
                     "cycleInterval" to CycleInterval.DAILY.name,
+                    "quietHoursEnabled" to QuietHoursPolicy.DEFAULT_ENABLED,
+                    "quietHoursStartMinutes" to QuietHoursPolicy.DEFAULT_START_MINUTES.toLong(),
+                    "quietHoursEndMinutes" to QuietHoursPolicy.DEFAULT_END_MINUTES.toLong(),
                     "createdAt" to FieldValue.serverTimestamp()
                 ) + updateMap
                 docRef.set(createMap).await()
