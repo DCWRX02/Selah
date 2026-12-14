@@ -71,10 +71,14 @@ class SelahWidgetProvider : AppWidgetProvider() {
             val backdropRes = snapshot.scene.drawableRes
                 ?: R.drawable.img_scene_starlit_sea_1797045400936
             views.setImageViewResource(R.id.widget_backdrop, backdropRes)
-            views.setTextViewText(R.id.widget_verse_text, "\u201C${snapshot.verseText}\u201D")
+            val hasVerse = snapshot.verseText.isNotBlank() && snapshot.verseReference.isNotBlank()
+            views.setTextViewText(
+                R.id.widget_verse_text,
+                if (hasVerse) "\u201C${snapshot.verseText}\u201D" else "Open Rheme to receive today\u2019s scripture."
+            )
             views.setTextViewText(
                 R.id.widget_verse_reference,
-                "${snapshot.verseReference} · ${snapshot.translation}"
+                if (hasVerse) "${snapshot.verseReference} · ${snapshot.translation}" else "Rheme"
             )
             views.setTextViewText(
                 R.id.widget_schedule_badge,

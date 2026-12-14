@@ -3,10 +3,10 @@ package com.example.data.local
 import android.content.Context
 import android.util.Log
 import java.io.BufferedReader
+import java.io.InputStream
 import java.io.InputStreamReader
-import java.util.BitSet
+import java.security.SecureRandom
 import java.util.Locale
-import java.util.zip.GZIPInputStream
 import kotlin.random.Random
 
 private const val TAG = "FullBibleCatalog"
@@ -22,23 +22,18 @@ data class BibleVerseEntry(
     val text: String
 )
 
-data class VerseSelectionResult(
-    val entry: BibleVerseEntry,
-    val historyWasReset: Boolean,
-    val totalDatasetSize: Int
-)
-
 /**
  * Provides O(1)-indexed access to the complete 66-book public-domain King James Version (KJV)
- * Bible dataset (31,102 verses, Genesis 1:1 through Revelation 22:21) bundled in
- * `assets/bible_kjv.tsv.gz`.
+ * Bible dataset (31,102 verses, Genesis 1:1 through Revelation 22:21) bundled as plain UTF-8 TSV
+ * in `assets/bible_kjv.tsv` (stored uncompressed in assets/ so Android Gradle Plugin never strips
+ * extensions, while APK/AAB ZIP packaging automatically compresses it).
  *
- * Guarantees strict non-repeating random selection across all 31,102 verses until every single
- * verse has been displayed.
+ * Strictly forbids any index-0 / Genesis 1:1 fallback: if the complete dataset cannot be loaded,
+ * callers receive `null` and abort without overwriting active wallpaper state or verse history.
  */
 object FullBibleCatalog {
 
-    private const val ASSET_PATH = "bible_kjv.tsv.gz"
+    private const val ASSET_PATH = "bible_kjv.tsv"
     const val EXPECTED_TOTAL_VERSES = 31_102
 
     val CANONICAL_BOOKS: List<String> = listOf(
@@ -63,7 +58,6 @@ object FullBibleCatalog {
             val bookNum = idx + 1
             put(normalizeBookKey(name), bookNum)
         }
-        // Standard variants & abbreviations across Bible translations and AI citations
         val extra = mapOf(
             "gen" to 1, "ge" to 1, "gn" to 1,
             "exod" to 2, "exo" to 2, "ex" to 2,
@@ -147,137 +141,101 @@ object FullBibleCatalog {
     @Volatile
     private var cachedCatalog: LoadedCatalog? = null
 
-    private fun loadCatalog(context: Context): LoadedCatalog {
+    /**
+     * Loads and validates the complete 66-book Bible dataset (all 31,102 verses).
+     * Returns `null` if the asset cannot be opened or is incomplete—NEVER falls back to
+     * Genesis 1:1 / index 0 and NEVER caches an incomplete dataset.
+     */
+    internal fun loadCatalogOrNull(context: Context): LoadedCatalog? {
         cachedCatalog?.let { return it }
         synchronized(this) {
             cachedCatalog?.let { return it }
-            val loaded = readAssetCatalog(context.applicationContext)
-            cachedCatalog = loaded
-            return loaded
-        }
-    }
-
-    private fun readAssetCatalog(appContext: Context): LoadedCatalog {
-        val loaded = try {
-            appContext.assets.open(ASSET_PATH).use { raw ->
-                loadCatalogFromGzipStream(raw)
+            val loaded = try {
+                context.applicationContext.assets.open(ASSET_PATH).use { raw ->
+                    loadCatalogFromTsvStream(raw)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to load complete Bible dataset from assets/$ASSET_PATH", e)
+                null
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to load full Bible dataset from $ASSET_PATH", e)
-            null
+            if (loaded != null && loaded.verses.size >= EXPECTED_TOTAL_VERSES) {
+                cachedCatalog = loaded
+                return loaded
+            }
+            Log.e(
+                TAG,
+                "Bible dataset incomplete (got ${loaded?.verses?.size ?: 0}, expected $EXPECTED_TOTAL_VERSES); refusing fallback."
+            )
+            return null
         }
-
-        if (loaded != null && loaded.verses.isNotEmpty()) {
-            return loaded
-        }
-
-        val fallback = BibleVerseEntry(
-            index = 0,
-            verseId = "1:1:1",
-            bookNumber = 1,
-            bookName = "Genesis",
-            chapter = 1,
-            verse = 1,
-            reference = "Genesis 1:1",
-            text = "In the beginning God created the heaven and the earth."
-        )
-        return LoadedCatalog(
-            verses = listOf(fallback),
-            indexByVerseId = hashMapOf(fallback.verseId to 0)
-        )
     }
 
-    internal fun loadCatalogFromGzipStream(raw: java.io.InputStream): LoadedCatalog {
+    internal fun loadCatalogFromTsvStream(raw: InputStream): LoadedCatalog {
         val list = ArrayList<BibleVerseEntry>(EXPECTED_TOTAL_VERSES)
         val idIndex = HashMap<String, Int>(EXPECTED_TOTAL_VERSES * 4 / 3 + 16)
-        GZIPInputStream(raw).use { gzip ->
-            BufferedReader(InputStreamReader(gzip, Charsets.UTF_8), 32 * 1024).use { reader ->
-                var line = reader.readLine()
-                while (line != null) {
-                    val tab1 = line.indexOf('\t')
-                    if (tab1 > 0) {
-                        val tab2 = line.indexOf('\t', tab1 + 1)
-                        val tab3 = if (tab2 > 0) line.indexOf('\t', tab2 + 1) else -1
-                        if (tab2 > 0 && tab3 > 0) {
-                            val bookNum = line.substring(0, tab1).toIntOrNull()
-                            val chapter = line.substring(tab1 + 1, tab2).toIntOrNull()
-                            val verse = line.substring(tab2 + 1, tab3).toIntOrNull()
-                            val text = line.substring(tab3 + 1).trim()
-                            if (bookNum != null && bookNum in 1..66 &&
-                                chapter != null && verse != null && text.isNotEmpty()
-                            ) {
-                                val bookName = CANONICAL_BOOKS[bookNum - 1]
-                                val verseId = "$bookNum:$chapter:$verse"
-                                val idx = list.size
-                                list.add(
-                                    BibleVerseEntry(
-                                        index = idx,
-                                        verseId = verseId,
-                                        bookNumber = bookNum,
-                                        bookName = bookName,
-                                        chapter = chapter,
-                                        verse = verse,
-                                        reference = "$bookName $chapter:$verse",
-                                        text = text
-                                    )
+        BufferedReader(InputStreamReader(raw, Charsets.UTF_8), 32 * 1024).use { reader ->
+            var line = reader.readLine()
+            while (line != null) {
+                val tab1 = line.indexOf('\t')
+                if (tab1 > 0) {
+                    val tab2 = line.indexOf('\t', tab1 + 1)
+                    val tab3 = if (tab2 > 0) line.indexOf('\t', tab2 + 1) else -1
+                    if (tab2 > 0 && tab3 > 0) {
+                        val bookNum = line.substring(0, tab1).toIntOrNull()
+                        val chapter = line.substring(tab1 + 1, tab2).toIntOrNull()
+                        val verse = line.substring(tab2 + 1, tab3).toIntOrNull()
+                        val text = line.substring(tab3 + 1).trim()
+                        if (bookNum != null && bookNum in 1..66 &&
+                            chapter != null && verse != null && text.isNotEmpty()
+                        ) {
+                            val bookName = CANONICAL_BOOKS[bookNum - 1]
+                            val verseId = "$bookNum:$chapter:$verse"
+                            val idx = list.size
+                            list.add(
+                                BibleVerseEntry(
+                                    index = idx,
+                                    verseId = verseId,
+                                    bookNumber = bookNum,
+                                    bookName = bookName,
+                                    chapter = chapter,
+                                    verse = verse,
+                                    reference = "$bookName $chapter:$verse",
+                                    text = text
                                 )
-                                idIndex[verseId] = idx
-                            }
+                            )
+                            idIndex[verseId] = idx
                         }
                     }
-                    line = reader.readLine()
                 }
+                line = reader.readLine()
             }
         }
         return LoadedCatalog(verses = list, indexByVerseId = idIndex)
     }
 
-    internal fun setCatalogForTesting(raw: java.io.InputStream) {
-        cachedCatalog = loadCatalogFromGzipStream(raw)
+    internal fun setCatalogForTesting(raw: InputStream) {
+        val loaded = loadCatalogFromTsvStream(raw)
+        require(loaded.verses.size >= EXPECTED_TOTAL_VERSES) {
+            "Test Bible dataset incomplete: ${loaded.verses.size}"
+        }
+        cachedCatalog = loaded
     }
 
-    internal fun selectNextUnseenFromLoaded(
-        shownBitSet: BitSet,
-        currentVerseId: String? = null,
-        random: Random = Random.Default
-    ): VerseSelectionResult {
-        val catalog = checkNotNull(cachedCatalog) { "Catalog not initialized" }
-        val verses = catalog.verses
-        val total = verses.size
-        val currentIdx = currentVerseId?.let { catalog.indexByVerseId[it] } ?: -1
-
-        val unseenCount = countUnseen(total, shownBitSet)
-        if (unseenCount > 0) {
-            val pickRank = random.nextInt(unseenCount)
-            val chosenIdx = findNthUnseenIndex(total, shownBitSet, pickRank)
-            return VerseSelectionResult(
-                entry = verses[chosenIdx],
-                historyWasReset = false,
-                totalDatasetSize = total
-            )
-        }
-
-        val candidateIdx = if (total > 1 && currentIdx in 0 until total) {
-            var pick = random.nextInt(total - 1)
-            if (pick >= currentIdx) pick += 1
-            pick
-        } else {
-            random.nextInt(total)
-        }
-        return VerseSelectionResult(
-            entry = verses[candidateIdx],
-            historyWasReset = true,
-            totalDatasetSize = total
-        )
+    internal fun clearCatalogCacheForTesting() {
+        cachedCatalog = null
     }
 
-    fun getTotalVerseCount(context: Context): Int = loadCatalog(context).verses.size
-
-    fun getIndexByVerseId(context: Context, verseId: String): Int? =
-        loadCatalog(context).indexByVerseId[verseId]
+    fun getTotalVerseCount(context: Context): Int =
+        loadCatalogOrNull(context)?.verses?.size ?: EXPECTED_TOTAL_VERSES
 
     fun getVerseByIndex(context: Context, index: Int): BibleVerseEntry? =
-        loadCatalog(context).verses.getOrNull(index)
+        loadCatalogOrNull(context)?.verses?.getOrNull(index)
+
+    fun getVerseById(context: Context, verseId: String): BibleVerseEntry? {
+        val catalog = loadCatalogOrNull(context) ?: return null
+        val idx = catalog.indexByVerseId[verseId] ?: return null
+        return catalog.verses.getOrNull(idx)
+    }
 
     /**
      * Parses any human-readable Bible reference (single verse like "Psalm 46:10" or range like
@@ -287,7 +245,6 @@ object FullBibleCatalog {
         val trimmed = reference.trim()
         if (trimmed.isEmpty()) return emptySet()
 
-        // Already in canonical "book:chapter:verse" format
         val canonicalParts = trimmed.split(':')
         if (canonicalParts.size == 3) {
             val b = canonicalParts[0].toIntOrNull()
@@ -318,30 +275,29 @@ object FullBibleCatalog {
     }
 
     /**
-     * Resolves a Bible reference (single verse or range) to all matching 0-based indices
-     * in the full 31,102-verse dataset.
+     * Resolves a human-readable Bible reference to canonical verse IDs confirmed present in the
+     * full 31,102-verse catalog.
      */
-    fun resolveReferenceToIndices(context: Context, reference: String): List<Int> {
-        val catalog = loadCatalog(context)
-        val ids = parseReferenceToVerseIds(reference)
-        if (ids.isEmpty()) return emptyList()
-        return ids.mapNotNull { catalog.indexByVerseId[it] }
+    fun resolveReferenceToCanonicalIds(context: Context, reference: String): Set<String> {
+        val catalog = loadCatalogOrNull(context)
+        val parsed = parseReferenceToVerseIds(reference)
+        if (parsed.isEmpty()) return emptySet()
+        if (catalog == null) return parsed
+        return parsed.filterTo(LinkedHashSet(parsed.size)) { it in catalog.indexByVerseId }
     }
 
     /**
      * Parses a legacy combination key (e.g. "psalm_46_10__golden_valley__..." or
-     * "proverbs_3_5_6__...") back into matching 0-based indices in the 31,102-verse dataset
-     * so verses shown prior to this update are immediately excluded on the very next background cycle.
+     * "proverbs_3_5_6__...") back into canonical verse IDs so prior-day verses are excluded.
      */
-    fun resolveCombinationKeyToIndices(context: Context, combinationKey: String): List<Int> {
+    fun resolveCombinationKeyToCanonicalIds(context: Context, combinationKey: String): Set<String> {
         val rawRefPart = combinationKey.substringBefore("__").trim()
-        if (rawRefPart.isEmpty()) return emptyList()
+        if (rawRefPart.isEmpty()) return emptySet()
         val tokens = rawRefPart.split('_').filter { it.isNotEmpty() }
-        if (tokens.size < 3) return emptyList()
+        if (tokens.size < 3) return emptySet()
 
-        // Try trailing (chapter, startVerse, endVerse) then (chapter, verse)
-        val last = tokens.last().toIntOrNull() ?: return emptyList()
-        val secondLast = tokens[tokens.size - 2].toIntOrNull() ?: return emptyList()
+        val last = tokens.last().toIntOrNull() ?: return emptySet()
+        val secondLast = tokens[tokens.size - 2].toIntOrNull() ?: return emptySet()
         val thirdLast = if (tokens.size >= 4) tokens[tokens.size - 3].toIntOrNull() else null
 
         val reconstructed = if (thirdLast != null && tokens.size >= 4 && last >= secondLast) {
@@ -351,76 +307,63 @@ object FullBibleCatalog {
             val bookPart = tokens.subList(0, tokens.size - 2).joinToString(" ")
             "$bookPart $secondLast:$last"
         }
-        return resolveReferenceToIndices(context, reconstructed)
+        return resolveReferenceToCanonicalIds(context, reconstructed)
     }
 
     /**
-     * Strictly selects a random verse from ALL verses in the 66-book Bible dataset that are NOT
-     * marked in [shownBitSet]. Only resets and clears history once EVERY SINGLE verse in the
-     * entire dataset (~31,102 verses) has been shown.
+     * Builds a Fisher-Yates shuffled deck of ALL remaining unseen verse indices in the 31,102-verse
+     * catalog (excluding every verse ID present in [shownVerseIds]).
+     *
+     * If [avoidFirstVerseId] is provided and happens to land at deck position 0 (for example,
+     * immediately after a full 31,102-verse deck exhaustion reshuffle), swaps position 0 with a
+     * random later card so back-to-back repeats are impossible even across a full-Bible reset.
      */
-    fun selectNextUnseenVerse(
-        context: Context,
-        shownBitSet: BitSet,
-        currentVerseId: String? = null,
-        random: Random = Random.Default
-    ): VerseSelectionResult {
-        val catalog = loadCatalog(context)
+    internal fun buildShuffledUnseenDeck(
+        catalog: LoadedCatalog,
+        shownVerseIds: Set<String>,
+        avoidFirstVerseId: String? = null,
+        random: Random? = null
+    ): IntArray {
         val verses = catalog.verses
-        val total = verses.size
-        val currentIdx = currentVerseId?.let { catalog.indexByVerseId[it] } ?: -1
-
-        val unseenCount = countUnseen(total, shownBitSet)
-        if (unseenCount > 0) {
-            val pickRank = random.nextInt(unseenCount)
-            val chosenIdx = findNthUnseenIndex(total, shownBitSet, pickRank)
-            return VerseSelectionResult(
-                entry = verses[chosenIdx],
-                historyWasReset = false,
-                totalDatasetSize = total
-            )
+        val remaining = IntArray(verses.size)
+        var count = 0
+        for (i in verses.indices) {
+            if (verses[i].verseId !in shownVerseIds) {
+                remaining[count++] = i
+            }
         }
+        val deck = if (count == remaining.size) remaining else remaining.copyOf(count)
+        if (deck.size <= 1) return deck
 
-        // Every single verse across all 66 books has been displayed -> reset cycle history
-        // while still guaranteeing the immediately next verse differs from the current verse.
-        val candidateIdx = if (total > 1 && currentIdx in 0 until total) {
-            var pick = random.nextInt(total - 1)
-            if (pick >= currentIdx) pick += 1
-            pick
+        if (random != null) {
+            for (i in deck.lastIndex downTo 1) {
+                val j = random.nextInt(i + 1)
+                val tmp = deck[i]
+                deck[i] = deck[j]
+                deck[j] = tmp
+            }
+            if (!avoidFirstVerseId.isNullOrBlank() && verses[deck[0]].verseId == avoidFirstVerseId) {
+                val swapIdx = 1 + random.nextInt(deck.size - 1)
+                val tmp = deck[0]
+                deck[0] = deck[swapIdx]
+                deck[swapIdx] = tmp
+            }
         } else {
-            random.nextInt(total)
+            val secure = SecureRandom()
+            for (i in deck.lastIndex downTo 1) {
+                val j = secure.nextInt(i + 1)
+                val tmp = deck[i]
+                deck[i] = deck[j]
+                deck[j] = tmp
+            }
+            if (!avoidFirstVerseId.isNullOrBlank() && verses[deck[0]].verseId == avoidFirstVerseId) {
+                val swapIdx = 1 + secure.nextInt(deck.size - 1)
+                val tmp = deck[0]
+                deck[0] = deck[swapIdx]
+                deck[swapIdx] = tmp
+            }
         }
-        return VerseSelectionResult(
-            entry = verses[candidateIdx],
-            historyWasReset = true,
-            totalDatasetSize = total
-        )
-    }
-
-    /**
-     * Samples [count] distinct unseen verse references spread uniformly across the entire
-     * 66-book Bible dataset (used to steer AI crafting away from repeated verses).
-     */
-    fun sampleUnseenReferences(
-        context: Context,
-        shownBitSet: BitSet,
-        count: Int = 8,
-        random: Random = Random.Default
-    ): List<String> {
-        val catalog = loadCatalog(context)
-        val total = catalog.verses.size
-        val unseenCount = countUnseen(total, shownBitSet)
-        if (unseenCount <= 0) return emptyList()
-
-        val target = minOf(count, unseenCount)
-        val chosenRanks = LinkedHashSet<Int>(target * 2)
-        while (chosenRanks.size < target) {
-            chosenRanks.add(random.nextInt(unseenCount))
-        }
-        return chosenRanks.map { rank ->
-            val idx = findNthUnseenIndex(total, shownBitSet, rank)
-            catalog.verses[idx].reference
-        }
+        return deck
     }
 
     /**
@@ -442,27 +385,6 @@ object FullBibleCatalog {
             66 -> "From Revelation — rest in the eternal hope that light overcomes the darkness."
             else -> "Pause and reflect on this passage from ${entry.bookName}."
         }
-    }
-
-    private fun countUnseen(total: Int, shownBitSet: BitSet): Int {
-        var shownInRange = 0
-        var bit = shownBitSet.nextSetBit(0)
-        while (bit in 0 until total) {
-            shownInRange++
-            bit = shownBitSet.nextSetBit(bit + 1)
-        }
-        return (total - shownInRange).coerceAtLeast(0)
-    }
-
-    private fun findNthUnseenIndex(total: Int, shownBitSet: BitSet, targetRank: Int): Int {
-        var seenUnseen = 0
-        var idx = shownBitSet.nextClearBit(0)
-        while (idx < total) {
-            if (seenUnseen == targetRank) return idx
-            seenUnseen++
-            idx = shownBitSet.nextClearBit(idx + 1)
-        }
-        return 0
     }
 
     private fun normalizeBookKey(raw: String): String {

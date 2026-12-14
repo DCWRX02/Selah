@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.data.local.ActiveWallpaperStore
+import com.example.data.local.CalendarContextReader
 import com.example.data.model.ActiveWallpaperSnapshot
 import com.example.data.model.ContrastBackingStyle
 import com.example.data.model.CycleInterval
@@ -132,11 +133,22 @@ class SelahWallpaperService : WallpaperService() {
                 if (now - lastUnlockCycleMs < UNLOCK_DEBOUNCE_MS) return
                 lastUnlockCycleMs = now
 
+                val calendarTitles = if (
+                    store.isCalendarContextEnabled() &&
+                    CalendarContextReader.hasCalendarPermission(applicationContext)
+                ) {
+                    CalendarContextReader.readUpcomingEvents(applicationContext).map { it.title }
+                } else {
+                    emptyList()
+                }
+                val tailorProfile = store.getCachedTailorProfile(calendarSignals = calendarTitles)
+
                 val fresh = store.executeAtomicBackgroundCycle(
                     interval = CycleInterval.ON_UNLOCK,
                     cycleContextPrefix = "Screen Unlock",
-                    cycledAtMillis = now
-                )
+                    cycledAtMillis = now,
+                    tailorProfile = tailorProfile
+                ) ?: return
                 handler.post {
                     snapshot = fresh
                     ensureBitmapLoaded(fresh.scene)
@@ -480,6 +492,9 @@ class SelahWallpaperService : WallpaperService() {
             data: ActiveWallpaperSnapshot,
             palette: WallpaperPalette
         ) {
+            // Do not draw any placeholder/index-0 verse before a persisted verse is loaded
+            if (data.verseText.isBlank() || data.verseReference.isBlank()) return
+
             val horizontalPad = w * 0.11f
             val contentWidth = (w - horizontalPad * 2f).toInt().coerceAtLeast(120)
             val scale = data.fontScale.coerceIn(0.75f, 1.40f)

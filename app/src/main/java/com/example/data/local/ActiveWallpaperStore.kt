@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
+import android.util.Log
 import com.example.data.model.ActiveWallpaperSnapshot
 import com.example.data.model.ContrastBackingStyle
 import com.example.data.model.CycleInterval
@@ -19,9 +20,13 @@ import com.example.scheduler.OfflineRotationVault
 import com.google.firebase.Timestamp
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
 import java.util.BitSet
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+private const val TAG = "ActiveWallpaperStore"
 
 /**
  * Represents a verse + wallpaper pairing cycled in the background (via scheduled alarm or
@@ -94,9 +99,9 @@ data class PendingBackgroundCycle(
                 translation = obj.optString("translation", "KJV").ifBlank { "KJV" },
                 tailoredNote = obj.optString("tailoredNote", ""),
                 contextSummary = obj.optString("contextSummary", "Auto Cycle"),
-                sceneId = WallpaperScene.fromRaw(obj.optString("sceneId", null)).name,
-                motionStyle = MotionStyle.fromRaw(obj.optString("motionStyle", null)).name,
-                paletteId = WallpaperPalette.fromRaw(obj.optString("paletteId", null)).name,
+                sceneId = WallpaperScene.fromRaw(obj.optString("sceneId", "")).name,
+                motionStyle = MotionStyle.fromRaw(obj.optString("motionStyle", "")).name,
+                paletteId = WallpaperPalette.fromRaw(obj.optString("paletteId", "")).name,
                 scheduledDate = obj.optString("scheduledDate", SelahHelpers.todayIsoDate()),
                 cycledAtMillis = obj.optLong("cycledAtMillis", System.currentTimeMillis()),
                 cycleIntervalName = obj.optString("cycleIntervalName", CycleInterval.DAILY.name)
@@ -106,13 +111,14 @@ data class PendingBackgroundCycle(
 }
 
 /**
- * Thread-safe, durable local persistence for the active verse, moving wallpaper configuration,
- * typography, layout, cycling schedule, strict non-repeating shown-verse history across all
- * 31,102 Bible verses, and background-cycled archive queue.
+ * Thread-safe, single-source-of-truth durable store for:
+ * - Active verse & moving wallpaper snapshot
+ * - Persistent `shownVerseIds` and Fisher-Yates shuffled unseen verse deck via [VerseDeckStore]
+ * - Cycle deduplication guards preventing double-triggers across alarms, unlocks, and app resume
+ * - Durable background archive queue synced to Firestore
  *
- * All state-mutating operations synchronize on [STORE_LOCK] and flush via synchronous `.commit()`
- * so background receivers, the live wallpaper service, home widgets, and the foreground UI never
- * race or overwrite each other's verse state.
+ * All read-modify-write operations synchronize on [STORE_LOCK] and flush synchronously via
+ * atomic file replacement + [SharedPreferences.Editor.commit].
  */
 class ActiveWallpaperStore(context: Context) {
 
@@ -121,6 +127,7 @@ class ActiveWallpaperStore(context: Context) {
         PREFS_NAME,
         Context.MODE_PRIVATE
     )
+    private val deckStore = VerseDeckStore(appContext.filesDir)
 
     fun saveActivePairing(
         pairing: DailyPairing,
@@ -128,20 +135,18 @@ class ActiveWallpaperStore(context: Context) {
         markRotationNow: Boolean = false
     ) {
         synchronized(STORE_LOCK) {
+            val catalog = FullBibleCatalog.loadCatalogOrNull(appContext)
+            ensureDeckHistoryMigratedLocked(catalog)
+
             val scheduleLabel = settings?.formattedScheduleBadge() ?: getScheduleLabel()
             val showReflection = settings?.showReflectionOnWallpaper ?: getShowReflection()
             val updatedSeen = getSeenCombinationKeys().toMutableSet().apply {
                 if (pairing.combinationKey.isNotBlank()) add(pairing.combinationKey)
             }
 
-            // Record this verse in the persistent non-repeating shown-verse history
-            val bitSet = readShownBitSetLocked()
-            val extraRefs = readShownExtraRefsLocked().toMutableSet()
-            val activeVerseId = markReferenceIntoHistoryLocked(
-                reference = pairing.verseReference,
-                bitSet = bitSet,
-                extraRefs = extraRefs
-            )
+            val canonicalIds = resolveReferenceToStorageIdsLocked(pairing.verseReference)
+            val newShownCount = deckStore.addShownVerseIds(canonicalIds)
+            val activeVerseId = canonicalIds.firstOrNull() ?: ""
 
             val now = System.currentTimeMillis()
             val editor = prefs.edit()
@@ -160,69 +165,219 @@ class ActiveWallpaperStore(context: Context) {
                 .putString(KEY_SCHEDULE_LABEL, scheduleLabel)
                 .putString(KEY_SCHEDULED_DATE, pairing.scheduledDate)
                 .putStringSet(KEY_SEEN_COMBINATIONS, updatedSeen)
-                .putString(KEY_SHOWN_VERSE_BITSET, encodeBitSet(bitSet))
-                .putStringSet(KEY_SHOWN_EXTRA_REFS, extraRefs)
-                .putInt(KEY_SHOWN_VERSE_COUNT, bitSet.cardinality())
+                .putInt(KEY_SHOWN_VERSE_COUNT, newShownCount)
                 .putBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, false)
                 .putLong(KEY_REVISION, now)
             if (markRotationNow) {
-                editor.putLong(KEY_LAST_ROTATION_MILLIS, now)
+                val interval = settings?.cycleIntervalEnum ?: getCycleInterval()
+                val hour = settings?.rotationHour?.toInt() ?: getRotationHour()
+                val minute = settings?.rotationMinute?.toInt() ?: getRotationMinute()
+                editor
+                    .putLong(KEY_LAST_ROTATION_MILLIS, now)
+                    .putString(KEY_LAST_CYCLE_BUCKET, computeCycleBucketKey(interval, hour, minute, now))
             }
             editor.commit()
         }
     }
 
     /**
-     * Atomically selects a fresh, non-repeating verse from the complete 66-book Bible dataset
-     * (all 31,102 verses) together with a fresh moving wallpaper background, updates the
-     * persistent shown-verse history (resetting ONLY if all 31,102 verses were exhausted),
-     * logs the cycle with its exact timestamp into the archive queue, and commits everything
-     * synchronously in a single [SharedPreferences.Editor.commit] transaction.
+     * Thread-safe pre-check so background alarms can skip duplicate triggers before invoking AI.
+     */
+    fun shouldSkipBackgroundTrigger(
+        interval: CycleInterval,
+        cycledAtMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        synchronized(STORE_LOCK) {
+            val hour = getRotationHour()
+            val minute = getRotationMinute()
+            val bucketKey = computeCycleBucketKey(interval, hour, minute, cycledAtMillis)
+            val lastRotationMs = prefs.getLong(KEY_LAST_ROTATION_MILLIS, 0L)
+            val lastBucket = prefs.getString(KEY_LAST_CYCLE_BUCKET, "") ?: ""
+            return isDuplicateTriggerLocked(interval, bucketKey, lastBucket, lastRotationMs, cycledAtMillis)
+        }
+    }
+
+    /**
+     * Atomically commits a Gemini-crafted Tailor-prioritized pairing created during a background
+     * scheduled alarm into `shownVerseIds`, active wallpaper storage, dedup guard, and the
+     * Firestore archive queue.
+     *
+     * Returns `null` (without touching active state) if the trigger was already handled OR if the
+     * AI-chosen verse was already displayed (caller should then fall back to the Tailor-scored
+     * shuffle-bag deck so repeats are impossible).
+     */
+    fun commitAiBackgroundPairing(
+        pairing: DailyPairing,
+        interval: CycleInterval,
+        cycledAtMillis: Long = System.currentTimeMillis()
+    ): ActiveWallpaperSnapshot? {
+        synchronized(STORE_LOCK) {
+            val catalog = FullBibleCatalog.loadCatalogOrNull(appContext)
+            ensureDeckHistoryMigratedLocked(catalog)
+
+            val hour = getRotationHour()
+            val minute = getRotationMinute()
+            val bucketKey = computeCycleBucketKey(interval, hour, minute, cycledAtMillis)
+            val lastRotationMs = prefs.getLong(KEY_LAST_ROTATION_MILLIS, 0L)
+            val lastBucket = prefs.getString(KEY_LAST_CYCLE_BUCKET, "") ?: ""
+
+            if (isDuplicateTriggerLocked(interval, bucketKey, lastBucket, lastRotationMs, cycledAtMillis)) {
+                Log.d(TAG, "Skipping duplicate AI background cycle commit for $bucketKey")
+                return null
+            }
+
+            val candidateIds = resolveReferenceToStorageIdsLocked(pairing.verseReference)
+            if (candidateIds.isEmpty()) return null
+
+            val activeId = prefs.getString(KEY_ACTIVE_VERSE_ID, "") ?: ""
+            val shown = deckStore.readShownVerseIds()
+            if ((activeId.isNotBlank() && activeId in candidateIds) || candidateIds.any { it in shown }) {
+                Log.w(TAG, "Rejecting AI background verse '${pairing.verseReference}' — already in shownVerseIds")
+                return null
+            }
+
+            val newShownCount = deckStore.addShownVerseIds(candidateIds)
+            val primaryVerseId = candidateIds.first()
+            val updatedSeen = getSeenCombinationKeys().toMutableSet().apply {
+                if (pairing.combinationKey.isNotBlank()) add(pairing.combinationKey)
+            }
+            val localId = pairing.id.ifBlank { "bg_ai_${cycledAtMillis}" }
+            val scheduledDate = pairing.scheduledDate.ifBlank { formatIsoDate(cycledAtMillis) }
+
+            val pendingEntry = PendingBackgroundCycle(
+                localId = localId,
+                combinationKey = pairing.combinationKey,
+                verseReference = pairing.verseReference,
+                verseText = pairing.verseText,
+                translation = pairing.translation,
+                tailoredNote = pairing.tailoredNote,
+                contextSummary = pairing.contextSummary,
+                sceneId = pairing.sceneId,
+                motionStyle = pairing.motionStyle,
+                paletteId = pairing.paletteId,
+                scheduledDate = scheduledDate,
+                cycledAtMillis = cycledAtMillis,
+                cycleIntervalName = interval.name
+            )
+
+            val queue = getPendingBackgroundCycles().toMutableList()
+            if (queue.none { it.combinationKey == pendingEntry.combinationKey }) {
+                queue.add(pendingEntry)
+            }
+            val boundedQueue = if (queue.size > MAX_PENDING_ARCHIVE_QUEUE) {
+                queue.takeLast(MAX_PENDING_ARCHIVE_QUEUE)
+            } else {
+                queue
+            }
+
+            prefs.edit()
+                .putString(KEY_PAIRING_ID, localId)
+                .putString(KEY_COMBINATION_KEY, pairing.combinationKey)
+                .putString(KEY_ACTIVE_VERSE_ID, primaryVerseId)
+                .putString(KEY_VERSE_REFERENCE, pairing.verseReference)
+                .putString(KEY_VERSE_TEXT, pairing.verseText)
+                .putString(KEY_TRANSLATION, pairing.translation)
+                .putString(KEY_TAILORED_NOTE, pairing.tailoredNote)
+                .putString(KEY_CONTEXT_SUMMARY, pairing.contextSummary)
+                .putString(KEY_SCENE_ID, pairing.sceneId)
+                .putString(KEY_MOTION_STYLE, pairing.motionStyle)
+                .putString(KEY_PALETTE_ID, pairing.paletteId)
+                .putBoolean(KEY_SHOW_REFLECTION, getShowReflection())
+                .putString(KEY_SCHEDULE_LABEL, getScheduleLabel())
+                .putString(KEY_SCHEDULED_DATE, scheduledDate)
+                .putStringSet(KEY_SEEN_COMBINATIONS, updatedSeen)
+                .putInt(KEY_SHOWN_VERSE_COUNT, newShownCount)
+                .putString(KEY_PENDING_BACKGROUND_CYCLES, serializePendingQueue(boundedQueue))
+                .putBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, true)
+                .putString(KEY_LAST_CYCLE_BUCKET, bucketKey)
+                .putLong(KEY_LAST_ROTATION_MILLIS, cycledAtMillis)
+                .putLong(KEY_REVISION, cycledAtMillis)
+                .commit()
+
+            return getActiveSnapshotLocked()
+        }
+    }
+
+    /**
+     * Atomically pops the next guaranteed unseen verse from the persisted 31,102-verse shuffle-bag
+     * deck (prioritizing verses matched to the user's [tailorProfile] inputs!), pairs it with a
+     * freshly randomized moving wallpaper, updates `shownVerseIds` and the archive queue, and
+     * commits synchronously BEFORE returning.
+     *
+     * Returns `null` (without touching active state) if:
+     * 1. The complete 31,102-verse Bible dataset could not be loaded (zero Genesis 1:1 fallback).
+     * 2. This interval/slot was already cycled (deduplicates double-triggered alarms/unlocks/resume).
      */
     fun executeAtomicBackgroundCycle(
         interval: CycleInterval,
         cycleContextPrefix: String,
-        cycledAtMillis: Long = System.currentTimeMillis()
-    ): ActiveWallpaperSnapshot {
+        cycledAtMillis: Long = System.currentTimeMillis(),
+        tailorProfile: TailorProfile? = null
+    ): ActiveWallpaperSnapshot? {
         synchronized(STORE_LOCK) {
-            val previous = getActiveSnapshot()
-            val bitSet = readShownBitSetLocked()
-            val extraRefs = readShownExtraRefsLocked().toMutableSet()
-
-            // Guarantee the currently displayed verse is always marked shown before selecting the next one
-            val prevVerseId = prefs.getString(KEY_ACTIVE_VERSE_ID, null)?.takeIf { it.isNotBlank() }
-                ?: FullBibleCatalog.parseReferenceToVerseIds(previous.verseReference).firstOrNull()
-            if (hasSavedPairing()) {
-                markReferenceIntoHistoryLocked(previous.verseReference, bitSet, extraRefs)
+            // 1. Require the complete 31,102-verse Bible dataset to be loaded—never fall back to index 0
+            val catalog = FullBibleCatalog.loadCatalogOrNull(appContext)
+            if (catalog == null) {
+                Log.e(TAG, "Aborting background cycle: complete 66-book Bible dataset unavailable.")
+                return null
             }
 
-            // Also ensure any previously archived local pending cycles are marked shown
+            // 2. Deduplicate double-triggered cycles for the same interval/window
+            val hour = getRotationHour()
+            val minute = getRotationMinute()
+            val bucketKey = computeCycleBucketKey(interval, hour, minute, cycledAtMillis)
+            val lastRotationMs = prefs.getLong(KEY_LAST_ROTATION_MILLIS, 0L)
+            val lastBucket = prefs.getString(KEY_LAST_CYCLE_BUCKET, "") ?: ""
+
+            if (isDuplicateTriggerLocked(interval, bucketKey, lastBucket, lastRotationMs, cycledAtMillis)) {
+                Log.d(TAG, "Skipping duplicate background cycle trigger for $bucketKey (elapsed=${cycledAtMillis - lastRotationMs}ms)")
+                return null
+            }
+
+            // 3. Ensure all legacy/prior-day history is merged into the single-source-of-truth shownVerseIds
+            ensureDeckHistoryMigratedLocked(catalog)
+
+            val hasPrevious = hasSavedPairing()
+            val previous = if (hasPrevious) getActiveSnapshotLocked() else null
+            val currentActiveVerseId = if (hasPrevious) {
+                prefs.getString(KEY_ACTIVE_VERSE_ID, null)?.takeIf { it.isNotBlank() }
+                    ?: previous?.verseReference?.let { resolveReferenceToStorageIdsLocked(it).firstOrNull() }
+            } else {
+                null
+            }
+
+            val extraExcluded = LinkedHashSet<String>()
+            if (previous != null) {
+                extraExcluded.addAll(resolveReferenceToStorageIdsLocked(previous.verseReference))
+            }
             getPendingBackgroundCycles().forEach { pending ->
-                markReferenceIntoHistoryLocked(pending.verseReference, bitSet, extraRefs)
+                extraExcluded.addAll(resolveReferenceToStorageIdsLocked(pending.verseReference))
             }
 
-            val selection = OfflineRotationVault.nextUniqueFullBibleSnapshot(
-                context = appContext,
-                shownBitSet = bitSet,
-                seenCombinationKeys = getSeenCombinationKeys(),
-                currentVerseId = prevVerseId,
-                scheduleLabel = getScheduleLabel(),
-                showReflection = getShowReflection(),
-                previousScene = previous.scene,
-                previousMotion = previous.motion,
-                previousPalette = previous.palette,
-                cycleContextPrefix = cycleContextPrefix,
-                cycledAtMillis = cycledAtMillis
+            val effectiveProfile = tailorProfile ?: getCachedTailorProfile()
+
+            // 4. Pop next Tailor-prioritized unseen verse from the persisted shuffle-bag deck & persist shownVerseIds
+            val popped = deckStore.popNextTailoredUnseenVerse(
+                catalog = catalog,
+                tailorProfile = effectiveProfile,
+                currentActiveVerseId = currentActiveVerseId,
+                extraExcludedIds = extraExcluded
             )
 
-            // Only reset the shown-verse history once every single verse in the 66-book Bible has been shown
-            if (selection.historyWasReset) {
-                bitSet.clear()
-                extraRefs.clear()
-            }
-            bitSet.set(selection.verseIndex)
+            val snapshot = OfflineRotationVault.buildSnapshotForDeckVerse(
+                verse = popped.entry,
+                seenCombinationKeys = getSeenCombinationKeys(),
+                scheduleLabel = getScheduleLabel(),
+                showReflection = getShowReflection(),
+                previousScene = previous?.scene,
+                previousMotion = previous?.motion,
+                previousPalette = previous?.palette,
+                cycleContextPrefix = cycleContextPrefix,
+                cycledAtMillis = cycledAtMillis,
+                tailorProfile = effectiveProfile,
+                matchedTailorLabel = popped.matchedTailorLabel
+            )
 
-            val snapshot = selection.snapshot
             val updatedSeen = getSeenCombinationKeys().toMutableSet().apply {
                 if (snapshot.combinationKey.isNotBlank()) add(snapshot.combinationKey)
             }
@@ -253,10 +408,11 @@ class ActiveWallpaperStore(context: Context) {
                 queue
             }
 
+            // 5. Commit active wallpaper, verse, shown count, dedup bucket & archive queue synchronously
             val editor = prefs.edit()
                 .putString(KEY_PAIRING_ID, pendingEntry.localId)
                 .putString(KEY_COMBINATION_KEY, snapshot.combinationKey)
-                .putString(KEY_ACTIVE_VERSE_ID, selection.verseId)
+                .putString(KEY_ACTIVE_VERSE_ID, popped.entry.verseId)
                 .putString(KEY_VERSE_REFERENCE, snapshot.verseReference)
                 .putString(KEY_VERSE_TEXT, snapshot.verseText)
                 .putString(KEY_TRANSLATION, snapshot.translation)
@@ -269,75 +425,181 @@ class ActiveWallpaperStore(context: Context) {
                 .putString(KEY_SCHEDULE_LABEL, snapshot.scheduleLabel)
                 .putString(KEY_SCHEDULED_DATE, snapshot.scheduledDate)
                 .putStringSet(KEY_SEEN_COMBINATIONS, updatedSeen)
-                .putString(KEY_SHOWN_VERSE_BITSET, encodeBitSet(bitSet))
-                .putStringSet(KEY_SHOWN_EXTRA_REFS, extraRefs)
-                .putInt(KEY_SHOWN_VERSE_COUNT, bitSet.cardinality())
+                .putInt(KEY_SHOWN_VERSE_COUNT, popped.shownCount)
                 .putString(KEY_PENDING_BACKGROUND_CYCLES, serializePendingQueue(boundedQueue))
                 .putBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, true)
+                .putString(KEY_LAST_CYCLE_BUCKET, bucketKey)
                 .putLong(KEY_LAST_ROTATION_MILLIS, cycledAtMillis)
                 .putLong(KEY_REVISION, cycledAtMillis)
-            if (selection.historyWasReset) {
+            if (popped.historyWasReset) {
                 editor.putLong(KEY_LAST_HISTORY_RESET_MILLIS, cycledAtMillis)
             }
             editor.commit()
 
-            return getActiveSnapshot()
+            return getActiveSnapshotLocked()
+        }
+    }
+
+    /**
+     * Pops the next Tailor-prioritized guaranteed unseen verse from the shared shuffle-bag deck
+     * for foreground use (when AI crafting still suggests an already-shown verse after retry).
+     * Returns `null` if the complete Bible dataset cannot be loaded.
+     */
+    fun popNextUnseenDeckVerseForForeground(
+        tailorProfile: TailorProfile = getCachedTailorProfile()
+    ): Pair<BibleVerseEntry, String?>? {
+        synchronized(STORE_LOCK) {
+            val catalog = FullBibleCatalog.loadCatalogOrNull(appContext) ?: return null
+            ensureDeckHistoryMigratedLocked(catalog)
+            val currentActiveVerseId = if (hasSavedPairing()) {
+                prefs.getString(KEY_ACTIVE_VERSE_ID, null)?.takeIf { it.isNotBlank() }
+                    ?: prefs.getString(KEY_VERSE_REFERENCE, null)?.let {
+                        resolveReferenceToStorageIdsLocked(it).firstOrNull()
+                    }
+            } else {
+                null
+            }
+            val popped = deckStore.popNextTailoredUnseenVerse(
+                catalog = catalog,
+                tailorProfile = tailorProfile,
+                currentActiveVerseId = currentActiveVerseId
+            )
+            val editor = prefs.edit().putInt(KEY_SHOWN_VERSE_COUNT, popped.shownCount)
+            if (popped.historyWasReset) {
+                editor.putLong(KEY_LAST_HISTORY_RESET_MILLIS, System.currentTimeMillis())
+            }
+            editor.commit()
+            return popped.entry to popped.matchedTailorLabel
+        }
+    }
+
+    /**
+     * Non-destructively peeks upcoming unseen verse references from the persisted shuffle-bag deck
+     * (prioritizing verses matched to [tailorProfile]!) to steer AI crafting toward fresh,
+     * personally relevant scriptures across all 66 books.
+     */
+    fun peekUpcomingUnseenReferences(
+        count: Int = 8,
+        tailorProfile: TailorProfile = getCachedTailorProfile()
+    ): List<String> {
+        synchronized(STORE_LOCK) {
+            val catalog = FullBibleCatalog.loadCatalogOrNull(appContext) ?: return emptyList()
+            ensureDeckHistoryMigratedLocked(catalog)
+            return deckStore.peekUpcomingUnseenReferences(catalog, count, tailorProfile)
+        }
+    }
+
+    /**
+     * Returns up to [limit] most recently shown human-readable Bible references from the
+     * single-source-of-truth `shownVerseIds` file so both foreground and background AI prompts
+     * avoid repeating verses already displayed on previous days or background cycles.
+     */
+    fun getRecentShownReferences(limit: Int = 120): Set<String> {
+        synchronized(STORE_LOCK) {
+            val catalog = FullBibleCatalog.loadCatalogOrNull(appContext)
+            ensureDeckHistoryMigratedLocked(catalog)
+            val shownList = deckStore.readShownVerseIds().toList()
+            if (shownList.isEmpty()) return emptySet()
+            val recentIds = if (shownList.size > limit) shownList.takeLast(limit) else shownList
+            val refs = LinkedHashSet<String>(recentIds.size)
+            for (id in recentIds.asReversed()) {
+                if (id.startsWith("ref:")) {
+                    refs.add(id.removePrefix("ref:"))
+                } else if (catalog != null) {
+                    val idx = catalog.indexByVerseId[id]
+                    if (idx != null) {
+                        refs.add(catalog.verses[idx].reference)
+                    }
+                }
+            }
+            prefs.getString(KEY_VERSE_REFERENCE, null)?.takeIf { it.isNotBlank() }?.let { refs.add(it) }
+            return refs
+        }
+    }
+
+    /**
+     * Thread-safe check used by foreground bootstrap/resume to verify whether an interval is
+     * genuinely overdue and has NOT already been handled by a background alarm or prior craft.
+     */
+    fun isIntervalDueForAutoCraft(
+        settings: UserSettings,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        synchronized(STORE_LOCK) {
+            if (!settings.autoRotateEnabled) return false
+            if (hasPendingBackgroundCycles() || hasUnsyncedLocalActive()) return false
+
+            val interval = settings.cycleIntervalEnum
+            val hour = settings.rotationHour.toInt()
+            val minute = settings.rotationMinute.toInt()
+            val bucketKey = computeCycleBucketKey(interval, hour, minute, nowMillis)
+            val lastBucket = prefs.getString(KEY_LAST_CYCLE_BUCKET, "") ?: ""
+            val lastRotationMs = prefs.getLong(KEY_LAST_ROTATION_MILLIS, 0L)
+
+            return when (interval) {
+                CycleInterval.DAILY -> {
+                    val today = formatIsoDate(nowMillis)
+                    val localDate = prefs.getString(KEY_SCHEDULED_DATE, "") ?: ""
+                    if (lastBucket == bucketKey || settings.lastRotationDate == today || localDate == today) {
+                        false
+                    } else {
+                        isPastScheduledTime(hour, minute, nowMillis)
+                    }
+                }
+                CycleInterval.ON_UNLOCK -> false
+                else -> {
+                    val intervalMs = interval.intervalMillis ?: return false
+                    lastRotationMs > 0L && (nowMillis - lastRotationMs) >= intervalMs
+                }
+            }
         }
     }
 
     /**
      * Synchronizes all previously displayed verses from the user's cloud/local Archive into the
-     * persistent shown-verse BitSet so verses shown on previous days are strictly excluded until
-     * the entire 66-book Bible dataset has been exhausted.
+     * persistent single-source-of-truth `shownVerseIds` file so verses from prior days are strictly
+     * excluded until every verse in the 66-book Bible has been displayed.
      */
     fun syncShownVersesFromArchive(pairings: Collection<DailyPairing>) {
         if (pairings.isEmpty()) return
         synchronized(STORE_LOCK) {
-            val resetCutoffMs = prefs.getLong(KEY_LAST_HISTORY_RESET_MILLIS, 0L)
-            val bitSet = readShownBitSetLocked()
-            val extraRefs = readShownExtraRefsLocked().toMutableSet()
-            val beforeCard = bitSet.cardinality()
-            val beforeExtraSize = extraRefs.size
+            val catalog = FullBibleCatalog.loadCatalogOrNull(appContext)
+            ensureDeckHistoryMigratedLocked(catalog)
 
+            val resetCutoffMs = prefs.getLong(KEY_LAST_HISTORY_RESET_MILLIS, 0L)
+            val idsToAdd = LinkedHashSet<String>()
             for (pairing in pairings) {
                 val createdMs = pairing.createdAt?.toDate()?.time
                 if (resetCutoffMs > 0L && createdMs != null && createdMs < resetCutoffMs) {
                     continue
                 }
                 if (pairing.verseReference.isNotBlank()) {
-                    markReferenceIntoHistoryLocked(pairing.verseReference, bitSet, extraRefs)
+                    idsToAdd.addAll(resolveReferenceToStorageIdsLocked(pairing.verseReference))
                 }
             }
-
-            if (bitSet.cardinality() != beforeCard || extraRefs.size != beforeExtraSize) {
-                prefs.edit()
-                    .putString(KEY_SHOWN_VERSE_BITSET, encodeBitSet(bitSet))
-                    .putStringSet(KEY_SHOWN_EXTRA_REFS, extraRefs)
-                    .putInt(KEY_SHOWN_VERSE_COUNT, bitSet.cardinality())
-                    .commit()
+            if (idsToAdd.isNotEmpty()) {
+                val newCount = deckStore.addShownVerseIds(idsToAdd)
+                if (newCount != prefs.getInt(KEY_SHOWN_VERSE_COUNT, -1)) {
+                    prefs.edit().putInt(KEY_SHOWN_VERSE_COUNT, newCount).commit()
+                }
             }
         }
     }
 
     /**
-     * Checks whether any verse in [reference] (single verse or range) has already been displayed
-     * in the current full-Bible non-repeating cycle.
+     * Checks whether any verse in [reference] (single verse or range) is already in `shownVerseIds`
+     * OR matches the currently active verse.
      */
     fun isReferenceAlreadyShown(reference: String): Boolean {
         synchronized(STORE_LOCK) {
-            val bitSet = readShownBitSetLocked()
-            val indices = FullBibleCatalog.resolveReferenceToIndices(appContext, reference)
-            if (indices.isNotEmpty()) {
-                return indices.any { bitSet.get(it) }
-            }
-            val normalized = normalizeExtraRef(reference)
-            return normalized.isNotBlank() && normalized in readShownExtraRefsLocked()
-        }
-    }
-
-    fun getShownVerseBitSetCopy(): BitSet {
-        synchronized(STORE_LOCK) {
-            return readShownBitSetLocked().clone() as BitSet
+            val catalog = FullBibleCatalog.loadCatalogOrNull(appContext)
+            ensureDeckHistoryMigratedLocked(catalog)
+            val candidateIds = resolveReferenceToStorageIdsLocked(reference)
+            if (candidateIds.isEmpty()) return false
+            val activeId = prefs.getString(KEY_ACTIVE_VERSE_ID, "") ?: ""
+            if (activeId.isNotBlank() && activeId in candidateIds) return true
+            val shown = deckStore.readShownVerseIds()
+            return candidateIds.any { it in shown }
         }
     }
 
@@ -345,31 +607,13 @@ class ActiveWallpaperStore(context: Context) {
         synchronized(STORE_LOCK) {
             val stored = prefs.getInt(KEY_SHOWN_VERSE_COUNT, -1)
             if (stored >= 0) return stored
-            return readShownBitSetLocked().cardinality()
+            val count = deckStore.getShownCount()
+            prefs.edit().putInt(KEY_SHOWN_VERSE_COUNT, count).commit()
+            return count
         }
     }
 
     fun getActiveVerseId(): String = prefs.getString(KEY_ACTIVE_VERSE_ID, "") ?: ""
-
-    /**
-     * If all 31,102 verses have been shown, clears the shown-verse history so a fresh pass
-     * through the complete Bible begins cleanly.
-     */
-    fun resetShownHistoryIfExhausted(nowMillis: Long = System.currentTimeMillis()): Boolean {
-        synchronized(STORE_LOCK) {
-            val total = FullBibleCatalog.getTotalVerseCount(appContext)
-            val bitSet = readShownBitSetLocked()
-            if (bitSet.cardinality() < total) return false
-            bitSet.clear()
-            prefs.edit()
-                .putString(KEY_SHOWN_VERSE_BITSET, "")
-                .putStringSet(KEY_SHOWN_EXTRA_REFS, emptySet())
-                .putInt(KEY_SHOWN_VERSE_COUNT, 0)
-                .putLong(KEY_LAST_HISTORY_RESET_MILLIS, nowMillis)
-                .commit()
-            return true
-        }
-    }
 
     fun getPendingBackgroundCycles(): List<PendingBackgroundCycle> {
         val raw = prefs.getString(KEY_PENDING_BACKGROUND_CYCLES, null) ?: return emptyList()
@@ -399,10 +643,6 @@ class ActiveWallpaperStore(context: Context) {
 
     fun getRevision(): Long = prefs.getLong(KEY_REVISION, 0L)
 
-    /**
-     * Removes a single pending background cycle once archived to Firestore, and if it matches
-     * the currently active local pairing, binds its persisted Firestore document ID.
-     */
     fun markPendingCycleArchived(
         combinationKey: String,
         firestoreDocId: String?
@@ -437,6 +677,10 @@ class ActiveWallpaperStore(context: Context) {
         showReflection: Boolean,
         feelings: List<String>,
         interests: List<String>,
+        challenges: String = getCachedChallenges(),
+        plans: String = getCachedPlans(),
+        recentInteractions: String = getCachedRecentInteractions(),
+        calendarContextEnabled: Boolean = isCalendarContextEnabled(),
         fontStyle: VerseFontStyle,
         autoFontStyle: Boolean,
         fontScale: Float,
@@ -470,6 +714,10 @@ class ActiveWallpaperStore(context: Context) {
                 .putString(KEY_SCHEDULE_LABEL, label)
                 .putStringSet(KEY_CACHED_FEELINGS, feelings.toSet())
                 .putStringSet(KEY_CACHED_INTERESTS, interests.toSet())
+                .putString(KEY_CACHED_CHALLENGES, challenges)
+                .putString(KEY_CACHED_PLANS, plans)
+                .putString(KEY_CACHED_RECENT_INTERACTIONS, recentInteractions)
+                .putBoolean(KEY_CACHED_CALENDAR_ENABLED, calendarContextEnabled)
                 .putString(KEY_FONT_STYLE, fontStyle.name)
                 .putBoolean(KEY_AUTO_FONT_STYLE, autoFontStyle)
                 .putFloat(KEY_FONT_SCALE, fontScale.coerceIn(0.75f, 1.40f))
@@ -532,6 +780,21 @@ class ActiveWallpaperStore(context: Context) {
     fun getScheduleLabel(): String = prefs.getString(KEY_SCHEDULE_LABEL, "Daily · 7:00 AM") ?: "Daily · 7:00 AM"
     fun getCachedFeelings(): Set<String> = prefs.getStringSet(KEY_CACHED_FEELINGS, emptySet())?.toSet() ?: emptySet()
     fun getCachedInterests(): Set<String> = prefs.getStringSet(KEY_CACHED_INTERESTS, emptySet())?.toSet() ?: emptySet()
+    fun getCachedChallenges(): String = prefs.getString(KEY_CACHED_CHALLENGES, "") ?: ""
+    fun getCachedPlans(): String = prefs.getString(KEY_CACHED_PLANS, "") ?: ""
+    fun getCachedRecentInteractions(): String = prefs.getString(KEY_CACHED_RECENT_INTERACTIONS, "") ?: ""
+    fun isCalendarContextEnabled(): Boolean = prefs.getBoolean(KEY_CACHED_CALENDAR_ENABLED, false)
+
+    fun getCachedTailorProfile(calendarSignals: List<String> = emptyList()): TailorProfile = TailorProfile(
+        feelings = getCachedFeelings().toList(),
+        challenges = getCachedChallenges(),
+        plans = getCachedPlans(),
+        interests = getCachedInterests().toList(),
+        recentInteractions = getCachedRecentInteractions(),
+        calendarSignals = calendarSignals,
+        translation = getPreferredTranslation(),
+        calendarContextEnabled = isCalendarContextEnabled()
+    )
 
     fun getFontStyle(): VerseFontStyle = VerseFontStyle.fromRaw(prefs.getString(KEY_FONT_STYLE, null))
     fun isAutoFontStyle(): Boolean = prefs.getBoolean(KEY_AUTO_FONT_STYLE, true)
@@ -541,61 +804,52 @@ class ActiveWallpaperStore(context: Context) {
     fun getContrastBacking(): ContrastBackingStyle = ContrastBackingStyle.fromRaw(prefs.getString(KEY_CONTRAST_BACKING, null))
     fun getVerticalAlignment(): VerseVerticalAlignment = VerseVerticalAlignment.fromRaw(prefs.getString(KEY_VERTICAL_ALIGNMENT, null))
 
+    /**
+     * Returns the persisted active snapshot, or `null` if no verse has been saved yet.
+     */
+    fun getActiveSnapshotOrNull(): ActiveWallpaperSnapshot? {
+        synchronized(STORE_LOCK) {
+            return if (hasSavedPairing()) getActiveSnapshotLocked() else null
+        }
+    }
+
+    /**
+     * Returns the persisted active snapshot, or an empty neutral canvas placeholder (never
+     * committing Genesis 1:1 or any index-0 verse into history) strictly for initial uninitialized
+     * surface rendering before the user's first verse is loaded.
+     */
     fun getActiveSnapshot(): ActiveWallpaperSnapshot {
         synchronized(STORE_LOCK) {
-            val ref = prefs.getString(KEY_VERSE_REFERENCE, null)
-            val text = prefs.getString(KEY_VERSE_TEXT, null)
-            val fontStyle = getFontStyle()
-            val autoFontStyle = isAutoFontStyle()
-            val fontScale = getFontScale()
-            val textColor = getTextColor()
-            val autoTextColor = isAutoTextColor()
-            val contrastBacking = getContrastBacking()
-            val verticalAlignment = getVerticalAlignment()
+            return getActiveSnapshotLocked()
+        }
+    }
 
-            if (ref.isNullOrBlank() || text.isNullOrBlank()) {
-                return ActiveWallpaperSnapshot(
-                    pairingId = "default_seed",
-                    combinationKey = SelahHelpers.buildCombinationKey(
-                        "Psalm 46:10",
-                        WallpaperScene.GOLDEN_VALLEY,
-                        MotionStyle.GOLDEN_MOTES,
-                        WallpaperPalette.DAWN_GOLD
-                    ),
-                    verseReference = "Psalm 46:10",
-                    verseText = "Be still, and know that I am God; I will be exalted among the nations, I will be exalted in the earth.",
-                    translation = getPreferredTranslation(),
-                    tailoredNote = "A quiet anchor before the day begins—pause and breathe in stillness.",
-                    contextSummary = "Daily Sanctuary",
-                    scene = WallpaperScene.GOLDEN_VALLEY,
-                    motion = MotionStyle.GOLDEN_MOTES,
-                    palette = WallpaperPalette.DAWN_GOLD,
-                    showReflection = getShowReflection(),
-                    scheduleLabel = getScheduleLabel(),
-                    scheduledDate = SelahHelpers.todayIsoDate(),
-                    fontStyle = fontStyle,
-                    autoFontStyle = autoFontStyle,
-                    fontScale = fontScale,
-                    textColor = textColor,
-                    autoTextColor = autoTextColor,
-                    contrastBacking = contrastBacking,
-                    verticalAlignment = verticalAlignment
-                )
-            }
+    private fun getActiveSnapshotLocked(): ActiveWallpaperSnapshot {
+        val ref = prefs.getString(KEY_VERSE_REFERENCE, null)
+        val text = prefs.getString(KEY_VERSE_TEXT, null)
+        val fontStyle = getFontStyle()
+        val autoFontStyle = isAutoFontStyle()
+        val fontScale = getFontScale()
+        val textColor = getTextColor()
+        val autoTextColor = isAutoTextColor()
+        val contrastBacking = getContrastBacking()
+        val verticalAlignment = getVerticalAlignment()
+
+        if (ref.isNullOrBlank() || text.isNullOrBlank()) {
             return ActiveWallpaperSnapshot(
-                pairingId = prefs.getString(KEY_PAIRING_ID, "") ?: "",
-                combinationKey = prefs.getString(KEY_COMBINATION_KEY, "") ?: "",
-                verseReference = ref,
-                verseText = text,
-                translation = prefs.getString(KEY_TRANSLATION, "NIV") ?: "NIV",
-                tailoredNote = prefs.getString(KEY_TAILORED_NOTE, "") ?: "",
-                contextSummary = prefs.getString(KEY_CONTEXT_SUMMARY, "") ?: "",
-                scene = WallpaperScene.fromRaw(prefs.getString(KEY_SCENE_ID, null)),
-                motion = MotionStyle.fromRaw(prefs.getString(KEY_MOTION_STYLE, null)),
-                palette = WallpaperPalette.fromRaw(prefs.getString(KEY_PALETTE_ID, null)),
-                showReflection = prefs.getBoolean(KEY_SHOW_REFLECTION, false),
-                scheduleLabel = prefs.getString(KEY_SCHEDULE_LABEL, "Daily · 7:00 AM") ?: "Daily · 7:00 AM",
-                scheduledDate = prefs.getString(KEY_SCHEDULED_DATE, SelahHelpers.todayIsoDate()) ?: SelahHelpers.todayIsoDate(),
+                pairingId = "",
+                combinationKey = "",
+                verseReference = "",
+                verseText = "",
+                translation = getPreferredTranslation(),
+                tailoredNote = "",
+                contextSummary = "Preparing Scripture",
+                scene = WallpaperScene.GOLDEN_VALLEY,
+                motion = MotionStyle.GOLDEN_MOTES,
+                palette = WallpaperPalette.DAWN_GOLD,
+                showReflection = false,
+                scheduleLabel = getScheduleLabel(),
+                scheduledDate = SelahHelpers.todayIsoDate(),
                 fontStyle = fontStyle,
                 autoFontStyle = autoFontStyle,
                 fontScale = fontScale,
@@ -605,6 +859,28 @@ class ActiveWallpaperStore(context: Context) {
                 verticalAlignment = verticalAlignment
             )
         }
+        return ActiveWallpaperSnapshot(
+            pairingId = prefs.getString(KEY_PAIRING_ID, "") ?: "",
+            combinationKey = prefs.getString(KEY_COMBINATION_KEY, "") ?: "",
+            verseReference = ref,
+            verseText = text,
+            translation = prefs.getString(KEY_TRANSLATION, "NIV") ?: "NIV",
+            tailoredNote = prefs.getString(KEY_TAILORED_NOTE, "") ?: "",
+            contextSummary = prefs.getString(KEY_CONTEXT_SUMMARY, "") ?: "",
+            scene = WallpaperScene.fromRaw(prefs.getString(KEY_SCENE_ID, null)),
+            motion = MotionStyle.fromRaw(prefs.getString(KEY_MOTION_STYLE, null)),
+            palette = WallpaperPalette.fromRaw(prefs.getString(KEY_PALETTE_ID, null)),
+            showReflection = prefs.getBoolean(KEY_SHOW_REFLECTION, false),
+            scheduleLabel = prefs.getString(KEY_SCHEDULE_LABEL, "Daily · 7:00 AM") ?: "Daily · 7:00 AM",
+            scheduledDate = prefs.getString(KEY_SCHEDULED_DATE, SelahHelpers.todayIsoDate()) ?: SelahHelpers.todayIsoDate(),
+            fontStyle = fontStyle,
+            autoFontStyle = autoFontStyle,
+            fontScale = fontScale,
+            textColor = textColor,
+            autoTextColor = autoTextColor,
+            contrastBacking = contrastBacking,
+            verticalAlignment = verticalAlignment
+        )
     }
 
     fun registerChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
@@ -615,75 +891,113 @@ class ActiveWallpaperStore(context: Context) {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
-    private fun readShownBitSetLocked(): BitSet {
-        val encoded = prefs.getString(KEY_SHOWN_VERSE_BITSET, null)
-        val bitSet = if (encoded.isNullOrBlank()) {
-            BitSet(FullBibleCatalog.EXPECTED_TOTAL_VERSES)
-        } else {
+    /**
+     * One-time migration from legacy SharedPreferences BitSet / seen_combinations / active verse
+     * into the single-source-of-truth `rheme_shown_verse_ids.txt` file.
+     */
+    private fun ensureDeckHistoryMigratedLocked(catalog: FullBibleCatalog.LoadedCatalog?) {
+        if (prefs.getBoolean(KEY_DECK_MIGRATED_V2, false)) return
+        val migratedIds = LinkedHashSet<String>()
+
+        // 1. Migrate any bits previously stored in the legacy Base64 BitSet
+        val legacyB64 = prefs.getString(KEY_LEGACY_SHOWN_BITSET, null)
+        if (!legacyB64.isNullOrBlank() && catalog != null) {
             runCatching {
-                val bytes = Base64.decode(encoded, Base64.NO_WRAP)
-                BitSet.valueOf(bytes)
-            }.getOrElse {
-                BitSet(FullBibleCatalog.EXPECTED_TOTAL_VERSES)
+                val bitSet = BitSet.valueOf(Base64.decode(legacyB64, Base64.NO_WRAP))
+                var bit = bitSet.nextSetBit(0)
+                while (bit in catalog.verses.indices) {
+                    migratedIds.add(catalog.verses[bit].verseId)
+                    bit = bitSet.nextSetBit(bit + 1)
+                }
             }
         }
 
-        // One-time migration for existing installs: seed shown history from legacy seen_combinations
-        // and any saved active verse so verses from previous days are excluded immediately.
-        if (!prefs.getBoolean(KEY_SHOWN_HISTORY_MIGRATED, false)) {
-            val beforeCard = bitSet.cardinality()
-            getSeenCombinationKeys().forEach { comboKey ->
-                FullBibleCatalog.resolveCombinationKeyToIndices(appContext, comboKey)
-                    .forEach { bitSet.set(it) }
-            }
-            val currentRef = prefs.getString(KEY_VERSE_REFERENCE, null)
-            if (!currentRef.isNullOrBlank()) {
-                FullBibleCatalog.resolveReferenceToIndices(appContext, currentRef)
-                    .forEach { bitSet.set(it) }
-            }
-            val editor = prefs.edit().putBoolean(KEY_SHOWN_HISTORY_MIGRATED, true)
-            if (bitSet.cardinality() != beforeCard) {
-                editor
-                    .putString(KEY_SHOWN_VERSE_BITSET, encodeBitSet(bitSet))
-                    .putInt(KEY_SHOWN_VERSE_COUNT, bitSet.cardinality())
-            }
-            editor.commit()
+        // 2. Migrate any legacy extra refs
+        prefs.getStringSet(KEY_LEGACY_SHOWN_EXTRA_REFS, emptySet())?.forEach { ref ->
+            val trimmed = ref.trim()
+            if (trimmed.isNotEmpty()) migratedIds.add("ref:$trimmed")
         }
-        return bitSet
-    }
 
-    private fun encodeBitSet(bitSet: BitSet): String {
-        val bytes = bitSet.toByteArray()
-        if (bytes.isEmpty()) return ""
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
-    }
-
-    private fun readShownExtraRefsLocked(): Set<String> {
-        return prefs.getStringSet(KEY_SHOWN_EXTRA_REFS, emptySet())?.toSet() ?: emptySet()
-    }
-
-    private fun markReferenceIntoHistoryLocked(
-        reference: String,
-        bitSet: BitSet,
-        extraRefs: MutableSet<String>
-    ): String {
-        val indices = FullBibleCatalog.resolveReferenceToIndices(appContext, reference)
-        if (indices.isNotEmpty()) {
-            indices.forEach { bitSet.set(it) }
-            val firstEntry = FullBibleCatalog.getVerseByIndex(appContext, indices.first())
-            return firstEntry?.verseId ?: ""
+        // 3. Migrate all legacy seen_combinations keys (includes verses from prior app versions)
+        getSeenCombinationKeys().forEach { comboKey ->
+            migratedIds.addAll(FullBibleCatalog.resolveCombinationKeyToCanonicalIds(appContext, comboKey))
         }
-        val normalized = normalizeExtraRef(reference)
-        if (normalized.isNotBlank()) {
-            extraRefs.add(normalized)
+
+        // 4. Migrate current active verse & any pending background cycles (e.g., previous Genesis 1:1)
+        val currentRef = prefs.getString(KEY_VERSE_REFERENCE, null)
+        if (!currentRef.isNullOrBlank()) {
+            migratedIds.addAll(resolveReferenceToStorageIdsLocked(currentRef))
         }
-        return normalized
+        getPendingBackgroundCycles().forEach { pending ->
+            migratedIds.addAll(resolveReferenceToStorageIdsLocked(pending.verseReference))
+        }
+
+        val finalCount = deckStore.addShownVerseIds(migratedIds)
+        prefs.edit()
+            .putBoolean(KEY_DECK_MIGRATED_V2, true)
+            .putInt(KEY_SHOWN_VERSE_COUNT, finalCount)
+            .commit()
     }
 
-    private fun normalizeExtraRef(reference: String): String {
-        return reference.lowercase(Locale.US)
+    private fun resolveReferenceToStorageIdsLocked(reference: String): Set<String> {
+        val canonical = FullBibleCatalog.resolveReferenceToCanonicalIds(appContext, reference)
+        if (canonical.isNotEmpty()) return canonical
+        val normalized = reference.lowercase(Locale.US)
             .replace(Regex("[^a-z0-9:]+"), " ")
             .trim()
+        return if (normalized.isNotEmpty()) setOf("ref:$normalized") else emptySet()
+    }
+
+    private fun isDuplicateTriggerLocked(
+        interval: CycleInterval,
+        bucketKey: String,
+        lastBucket: String,
+        lastRotationMs: Long,
+        nowMillis: Long
+    ): Boolean {
+        if (lastRotationMs <= 0L) return false
+        val elapsedMs = nowMillis - lastRotationMs
+        if (elapsedMs < 0L) return false
+        return when (interval) {
+            CycleInterval.DAILY -> lastBucket == bucketKey
+            CycleInterval.ON_UNLOCK -> elapsedMs < UNLOCK_MIN_COOLDOWN_MS
+            else -> {
+                val intervalMs = interval.intervalMillis ?: return false
+                // Guard against duplicate alarm deliveries or alarm+resume race within the same interval
+                val minCooldownMs = (intervalMs * 80L) / 100L
+                elapsedMs < minCooldownMs || (lastBucket == bucketKey && elapsedMs < intervalMs)
+            }
+        }
+    }
+
+    private fun computeCycleBucketKey(
+        interval: CycleInterval,
+        hour: Int,
+        minute: Int,
+        timeMillis: Long
+    ): String {
+        return when (interval) {
+            CycleInterval.DAILY -> {
+                val date = formatIsoDate(timeMillis)
+                String.format(Locale.US, "DAILY_%s_%02d:%02d", date, hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+            }
+            CycleInterval.ON_UNLOCK -> "ON_UNLOCK_${timeMillis / UNLOCK_MIN_COOLDOWN_MS}"
+            else -> {
+                val intervalMs = interval.intervalMillis ?: (60L * 60L * 1000L)
+                "${interval.name}_${timeMillis / intervalMs}"
+            }
+        }
+    }
+
+    private fun formatIsoDate(timeMillis: Long): String {
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(timeMillis))
+    }
+
+    private fun isPastScheduledTime(hour: Int, minute: Int, nowMillis: Long): Boolean {
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val scheduledMinutes = hour.coerceIn(0, 23) * 60 + minute.coerceIn(0, 59)
+        return nowMinutes >= scheduledMinutes
     }
 
     private fun serializePendingQueue(items: List<PendingBackgroundCycle>): String {
@@ -694,6 +1008,7 @@ class ActiveWallpaperStore(context: Context) {
 
     companion object {
         private val STORE_LOCK = Any()
+        private const val UNLOCK_MIN_COOLDOWN_MS = 3_000L
 
         const val PREFS_NAME = "selah_active_wallpaper_store"
         private const val MAX_PENDING_ARCHIVE_QUEUE = 100
@@ -707,10 +1022,11 @@ class ActiveWallpaperStore(context: Context) {
         const val KEY_LOCAL_ACTIVE_UNSYNCED = "local_active_unsynced"
         const val KEY_SHOWN_VERSE_COUNT = "shown_verse_count"
 
-        private const val KEY_SHOWN_VERSE_BITSET = "shown_verse_bitset_b64"
-        private const val KEY_SHOWN_EXTRA_REFS = "shown_extra_refs"
+        private const val KEY_LAST_CYCLE_BUCKET = "last_cycle_bucket_key"
         private const val KEY_LAST_HISTORY_RESET_MILLIS = "last_history_reset_millis"
-        private const val KEY_SHOWN_HISTORY_MIGRATED = "shown_history_migrated_v1"
+        private const val KEY_DECK_MIGRATED_V2 = "shown_deck_migrated_v2"
+        private const val KEY_LEGACY_SHOWN_BITSET = "shown_verse_bitset_b64"
+        private const val KEY_LEGACY_SHOWN_EXTRA_REFS = "shown_extra_refs"
 
         private const val KEY_VERSE_TEXT = "verse_text"
         private const val KEY_TRANSLATION = "translation"
@@ -730,6 +1046,10 @@ class ActiveWallpaperStore(context: Context) {
         private const val KEY_SEEN_COMBINATIONS = "seen_combinations"
         private const val KEY_CACHED_FEELINGS = "cached_feelings"
         private const val KEY_CACHED_INTERESTS = "cached_interests"
+        private const val KEY_CACHED_CHALLENGES = "cached_challenges"
+        private const val KEY_CACHED_PLANS = "cached_plans"
+        private const val KEY_CACHED_RECENT_INTERACTIONS = "cached_recent_interactions"
+        private const val KEY_CACHED_CALENDAR_ENABLED = "cached_calendar_enabled"
         private const val KEY_FONT_STYLE = "font_style"
         private const val KEY_AUTO_FONT_STYLE = "auto_font_style"
         private const val KEY_FONT_SCALE = "font_scale"

@@ -225,35 +225,52 @@ class SelahAiService {
         seenReferences: Set<String>,
         suggestedUnseenReferences: List<String> = emptyList()
     ): String {
-        val recentAvoid = seenReferences.take(80).joinToString(", ")
+        val recentAvoid = seenReferences.take(120).joinToString(", ")
         val calendarLine = if (settings.calendarContextEnabled && calendarEvents.isNotEmpty()) {
             calendarEvents.joinToString("; ") { "${it.dayLabel}: ${it.title}" }
         } else {
             "None shared"
         }
 
+        val hasSpecificInputs = settings.challenges.isNotBlank() ||
+            settings.plans.isNotBlank() ||
+            settings.recentInteractions.isNotBlank() ||
+            settings.currentFeelings.isNotEmpty() ||
+            settings.interests.isNotEmpty() ||
+            (settings.calendarContextEnabled && calendarEvents.isNotEmpty())
+
         return buildString {
-            appendLine("You are Rheme, a wise, compassionate scripture curator crafting a daily HD moving wallpaper paired with a deeply resonant Bible verse drawn from across all 66 books of the Bible (Genesis through Revelation).")
-            appendLine("Select ONE authentic Bible passage (1 to 3 verses max so it reads beautifully on a lockscreen/wallpaper) in the ${translation.fullName} (${translation.code}) translation.")
+            appendLine("You are Rheme, a wise, deeply pastoral scripture curator crafting a daily HD moving wallpaper paired with a Bible verse drawn from across all 66 books of the Bible (Genesis through Revelation).")
+            appendLine("Select ONE authentic Bible passage (1 to 3 verses max so it reads gracefully on a phone wallpaper) in the ${translation.fullName} (${translation.code}) translation.")
             appendLine()
-            appendLine("User's current life context:")
+            appendLine("PRIORITY #1 — PERSONALIZATION TO THE USER'S REAL SITUATION:")
+            if (hasSpecificInputs) {
+                appendLine("The heart of Rheme is finding scripture that speaks directly to what the user shared in Tailor.")
+                appendLine("Give the HIGHEST weight to their personally written Challenges, Upcoming Plans & Goals, Recent Interactions & Reflections, and Calendar events, harmonized with their Current Feelings and Interests.")
+                appendLine("Do NOT pick a generic or unrelated passage—choose a verse whose message directly comforts, strengthens, guides, or encourages them in THIS exact situation.")
+            } else {
+                appendLine("The user has not entered specific life details yet; choose an uplifting, deeply resonant passage from anywhere across the 66 books.")
+            }
+            appendLine()
+            appendLine("User's Tailor life context:")
+            appendLine("- Current challenges (high priority): ${settings.challenges.ifBlank { "None specified" }}")
+            appendLine("- Upcoming plans & goals (high priority): ${settings.plans.ifBlank { "None specified" }}")
+            appendLine("- Recent interactions & reflections (high priority): ${settings.recentInteractions.ifBlank { "None specified" }}")
+            appendLine("- Upcoming 7-day calendar schedule: $calendarLine")
             appendLine("- Current feelings: ${settings.currentFeelings.ifEmpty { listOf("Open to encouragement") }.joinToString(", ")}")
-            appendLine("- Current challenges: ${settings.challenges.ifBlank { "None specified" }}")
-            appendLine("- Upcoming plans & goals: ${settings.plans.ifBlank { "None specified" }}")
             appendLine("- Interests & themes: ${settings.interests.ifEmpty { listOf("Peace", "Wisdom") }.joinToString(", ")}")
-            appendLine("- Recent interactions & reflections: ${settings.recentInteractions.ifBlank { "None specified" }}")
-            appendLine("- Upcoming calendar schedule: $calendarLine")
             appendLine()
             if (recentAvoid.isNotBlank()) {
                 appendLine("STRICT NON-REPEAT RULE: Do NOT choose any of these previously shown Bible verses: $recentAvoid.")
-                appendLine("Explore the full 66 books of scripture beyond the most common passages and pick a fresh verse the user has never seen.")
+                appendLine("Draw deeply across all 66 books (Psalms, Proverbs, Prophets, Gospels, Epistles, Wisdom, Old & New Testament) to find a fresh, never-shown verse that still directly fits the user's Tailor situation above.")
             }
             if (suggestedUnseenReferences.isNotEmpty()) {
-                appendLine("GUARANTEED UNSEEN CANDIDATES: Choose one of these fresh, never-shown passages (or another genuinely unseen scripture from the 66-book Bible): ${suggestedUnseenReferences.joinToString(", ")}.")
+                appendLine("TAILOR-MATCHED UNSEEN CANDIDATES: Pick the strongest match for the user's situation from these guaranteed unseen passages (or another genuinely unseen verse from the 66-book Bible that fits even better): ${suggestedUnseenReferences.joinToString(", ")}.")
             }
             appendLine()
-            appendLine("Reflection guidance:")
-            appendLine("- Keep tailoredNote warm, grounded, and personal (1-2 concise sentences).")
+            appendLine("Output guidance:")
+            appendLine("- tailoredNote: 1-2 warm, grounded sentences explicitly connecting this scripture to the user's stated Tailor situation without sounding robotic.")
+            appendLine("- contextSummary: 2-5 word label naming the actual Tailor theme/situation matched (e.g., 'Anxious · Work transition' or 'Grieving · Steady comfort').")
         }
     }
 }

@@ -11,6 +11,8 @@ import com.example.data.local.ActiveWallpaperStore
 import com.example.data.local.CalendarContextReader
 import com.example.data.local.FullBibleCatalog
 import com.example.data.local.PendingBackgroundCycle
+import com.example.data.local.TailorContextMatcher
+import com.example.data.local.TailorProfile
 import com.example.data.local.UpcomingCalendarSignal
 import com.example.data.model.ActiveWallpaperSnapshot
 import com.example.data.model.BibleTranslation
@@ -147,7 +149,11 @@ class SelahViewModel(
         rotationMinute = localStore.getRotationMinute().toLong(),
         translation = localStore.getPreferredTranslation(),
         currentFeelings = localStore.getCachedFeelings().toList(),
+        challenges = localStore.getCachedChallenges(),
+        plans = localStore.getCachedPlans(),
         interests = localStore.getCachedInterests().toList(),
+        recentInteractions = localStore.getCachedRecentInteractions(),
+        calendarContextEnabled = localStore.isCalendarContextEnabled(),
         autoRotateEnabled = localStore.isAutoRotateEnabled(),
         showReflectionOnWallpaper = localStore.getShowReflection(),
         cycleInterval = localStore.getCycleInterval().name,
@@ -349,7 +355,7 @@ class SelahViewModel(
 
                 val settings = state.settings
 
-                // 1. Mirror schedule, cycling interval & typography config only when changed
+                // 1. Mirror schedule, cycling interval, full Tailor inputs & typography config only when changed
                 val configSig = MirroredConfigSignature(
                     hour = settings.rotationHour.toInt(),
                     minute = settings.rotationMinute.toInt(),
@@ -359,6 +365,10 @@ class SelahViewModel(
                     showReflection = settings.showReflectionOnWallpaper,
                     feelings = settings.currentFeelings,
                     interests = settings.interests,
+                    challenges = settings.challenges,
+                    plans = settings.plans,
+                    recentInteractions = settings.recentInteractions,
+                    calendarContextEnabled = settings.calendarContextEnabled,
                     fontStyle = settings.fontStyleEnum,
                     autoFontStyle = settings.autoFontStyle,
                     fontScale = settings.fontScaleClamped,
@@ -378,6 +388,10 @@ class SelahViewModel(
                         showReflection = configSig.showReflection,
                         feelings = configSig.feelings,
                         interests = configSig.interests,
+                        challenges = configSig.challenges,
+                        plans = configSig.plans,
+                        recentInteractions = configSig.recentInteractions,
+                        calendarContextEnabled = configSig.calendarContextEnabled,
                         fontStyle = configSig.fontStyle,
                         autoFontStyle = configSig.autoFontStyle,
                         fontScale = configSig.fontScale,
@@ -444,31 +458,17 @@ class SelahViewModel(
                     }
                 }
 
-                // 4. Trigger initial craft or overdue scheduled craft once per session — NEVER
-                //    overwriting or re-rolling a background cycle that already happened.
+                // 4. Trigger initial craft or overdue scheduled craft once per session — guarded by
+                //    localStore.isIntervalDueForAutoCraft so alarm + app resume can NEVER double-trigger
+                //    for the same interval or overwrite a recent background cycle.
                 if (!hasTriggeredInitialBootstrap && !state.isCrafting) {
-                    val today = SelahHelpers.todayIsoDate()
-                    val interval = settings.cycleIntervalEnum
-                    val intervalMs = interval.intervalMillis
                     val hasPendingBackground = localStore.hasPendingBackgroundCycles() ||
                         localStore.hasUnsyncedLocalActive()
-                    val localScheduledDate = localStore.getActiveSnapshot().scheduledDate
-                    val elapsedSinceLastMs = System.currentTimeMillis() - localStore.getLastRotationMillis()
 
                     val shouldAutoCraft = when {
                         hasPendingBackground -> false
                         state.pairings.isEmpty() && !localStore.hasSavedPairing() -> true
-                        !settings.autoRotateEnabled -> false
-                        interval == CycleInterval.DAILY ->
-                            settings.lastRotationDate != today &&
-                                localScheduledDate != today &&
-                                isPastScheduledTimeToday(
-                                    settings.rotationHour.toInt(),
-                                    settings.rotationMinute.toInt()
-                                )
-                        intervalMs != null ->
-                            localStore.getLastRotationMillis() > 0L && elapsedSinceLastMs >= intervalMs
-                        else -> false
+                        else -> localStore.isIntervalDueForAutoCraft(settings)
                     }
                     hasTriggeredInitialBootstrap = true
                     if (shouldAutoCraft) {
@@ -505,7 +505,10 @@ class SelahViewModel(
         _transientState.update { it.copy(errorMessage = null, statusMessage = null) }
     }
 
-    fun craftNewTailoredPairing(markAsDailyRotation: Boolean = false) {
+    fun craftNewTailoredPairing(
+        markAsDailyRotation: Boolean = false,
+        settingsOverride: UserSettings? = null
+    ) {
         if (_transientState.value.isCrafting) return
         viewModelScope.launch {
             _transientState.update { it.copy(isCrafting = true, errorMessage = null) }
@@ -516,19 +519,30 @@ class SelahViewModel(
                 }
 
                 val state = uiState.value
-                val settings = state.settings
+                val settings = settingsOverride ?: state.settings
                 localStore.syncShownVersesFromArchive(state.pairings)
-                localStore.resetShownHistoryIfExhausted()
 
                 val calendarSignals = if (settings.calendarContextEnabled && CalendarContextReader.hasCalendarPermission(appContext)) {
                     CalendarContextReader.readUpcomingEvents(appContext)
                 } else {
                     emptyList()
                 }
+                val tailorProfile = TailorProfile(
+                    feelings = settings.currentFeelings,
+                    challenges = settings.challenges,
+                    plans = settings.plans,
+                    interests = settings.interests,
+                    recentInteractions = settings.recentInteractions,
+                    calendarSignals = calendarSignals.map { it.title },
+                    translation = settings.translation,
+                    calendarContextEnabled = settings.calendarContextEnabled
+                )
+
                 val seenKeys = state.pairings.map { it.combinationKey }.toSet() + localStore.getSeenCombinationKeys()
                 val seenRefs = buildSet {
                     state.activePairing?.verseReference?.takeIf { it.isNotBlank() }?.let { add(it) }
                     state.pairings.forEach { if (it.verseReference.isNotBlank()) add(it.verseReference) }
+                    addAll(localStore.getRecentShownReferences(limit = 120))
                 }
 
                 var crafted = aiService.craftTailoredPairing(
@@ -542,14 +556,14 @@ class SelahViewModel(
                     previousPalette = state.activePairing?.palette
                 )
 
-                // Strict non-repeating enforcement against the complete 66-book shown-verse history:
-                // if the AI picked a verse already shown on any previous day or cycle, retry once with
-                // guaranteed unseen candidates from across the 66 books, then enforce deterministically.
+                // Strict non-repeating enforcement against the single-source-of-truth shownVerseIds
+                // and persisted shuffle-bag deck: if AI returns any previously shown or current verse,
+                // retry once with Tailor-matched guaranteed unseen candidates from the 66-book deck,
+                // then pop a Tailor-prioritized unseen verse from the deck so duplicates are impossible.
                 if (localStore.isReferenceAlreadyShown(crafted.verseReference)) {
-                    val unseenCandidates = FullBibleCatalog.sampleUnseenReferences(
-                        context = appContext,
-                        shownBitSet = localStore.getShownVerseBitSetCopy(),
-                        count = 8
+                    val unseenCandidates = localStore.peekUpcomingUnseenReferences(
+                        count = 10,
+                        tailorProfile = tailorProfile
                     )
                     crafted = aiService.craftTailoredPairing(
                         userId = currentUserId,
@@ -564,28 +578,37 @@ class SelahViewModel(
                     )
                 }
                 if (localStore.isReferenceAlreadyShown(crafted.verseReference)) {
-                    val freshSelection = FullBibleCatalog.selectNextUnseenVerse(
-                        context = appContext,
-                        shownBitSet = localStore.getShownVerseBitSetCopy(),
-                        currentVerseId = localStore.getActiveVerseId().ifBlank { null }
-                    )
-                    if (freshSelection.historyWasReset) {
-                        localStore.resetShownHistoryIfExhausted()
-                    }
-                    val entry = freshSelection.entry
+                    val (entry, matchedLabel) = localStore.popNextUnseenDeckVerseForForeground(tailorProfile)
+                        ?: throw IllegalStateException("Full Bible dataset unavailable; refusing to repeat verse.")
                     val uniqueKey = SelahHelpers.buildCombinationKey(
                         entry.reference,
                         crafted.scene,
                         crafted.motion,
                         crafted.palette
                     )
+                    val note = if (tailorProfile.hasSignals()) {
+                        TailorContextMatcher.buildTailoredReflectionNote(entry, tailorProfile, matchedLabel)
+                    } else {
+                        FullBibleCatalog.buildReflectionNote(entry)
+                    }
+                    val summary = if (tailorProfile.hasSignals()) {
+                        TailorContextMatcher.buildTailoredContextSummary(
+                            cycleContextPrefix = "Tailored",
+                            timeLabel = "",
+                            profile = tailorProfile,
+                            matchedLabel = matchedLabel,
+                            bookName = entry.bookName
+                        )
+                    } else {
+                        "Fresh Scripture · ${entry.bookName}"
+                    }
                     crafted = crafted.copy(
                         combinationKey = if (uniqueKey in seenKeys) "${uniqueKey}_${System.currentTimeMillis() % 100000}" else uniqueKey,
                         verseReference = entry.reference,
                         verseText = entry.text,
                         translation = "KJV",
-                        tailoredNote = FullBibleCatalog.buildReflectionNote(entry),
-                        contextSummary = "Fresh Scripture · ${entry.bookName}"
+                        tailoredNote = note,
+                        contextSummary = summary
                     )
                 }
 
@@ -782,9 +805,47 @@ class SelahViewModel(
             _transientState.update { it.copy(isSavingSettings = true, errorMessage = null) }
             val current = uiState.value.settings
             val intervalChanged = current.cycleIntervalEnum != cycleInterval
+            val updatedSettings = current.copy(
+                displayName = current.displayName.ifBlank { defaultDisplayName },
+                rotationHour = rotationHour.toLong(),
+                rotationMinute = rotationMinute.toLong(),
+                translation = translation.code,
+                currentFeelings = currentFeelings,
+                challenges = challenges,
+                plans = plans,
+                interests = interests,
+                recentInteractions = recentInteractions,
+                calendarContextEnabled = calendarContextEnabled,
+                autoRotateEnabled = autoRotateEnabled,
+                showReflectionOnWallpaper = showReflectionOnWallpaper,
+                cycleInterval = cycleInterval.name
+            )
+            // Immediately persist all Tailor inputs locally so background alarms & instant crafting
+            // use the user's newest feelings, challenges, plans, interests, and interactions right away.
+            localStore.saveScheduleConfig(
+                hour = rotationHour,
+                minute = rotationMinute,
+                autoRotateEnabled = autoRotateEnabled,
+                cycleInterval = cycleInterval,
+                translation = translation.code,
+                showReflection = showReflectionOnWallpaper,
+                feelings = currentFeelings,
+                interests = interests,
+                challenges = challenges,
+                plans = plans,
+                recentInteractions = recentInteractions,
+                calendarContextEnabled = calendarContextEnabled,
+                fontStyle = current.fontStyleEnum,
+                autoFontStyle = current.autoFontStyle,
+                fontScale = current.fontScaleClamped,
+                textColor = current.textColorEnum,
+                autoTextColor = current.autoTextColor,
+                contrastBacking = current.contrastBackingEnum,
+                verticalAlignment = current.verticalAlignmentEnum
+            )
             val res = repository.updateUserSettings(
                 userId = currentUserId,
-                displayName = current.displayName.ifBlank { defaultDisplayName },
+                displayName = updatedSettings.displayName,
                 rotationHour = rotationHour,
                 rotationMinute = rotationMinute,
                 translation = translation,
@@ -818,7 +879,12 @@ class SelahViewModel(
                     )
                 }
                 if (craftImmediately) {
-                    craftNewTailoredPairing(markAsDailyRotation = false)
+                    // Pass updatedSettings directly so crafting never races ahead of Firestore's
+                    // snapshot listener and is 100% guaranteed to use the freshly entered Tailor inputs.
+                    craftNewTailoredPairing(
+                        markAsDailyRotation = false,
+                        settingsOverride = updatedSettings
+                    )
                 }
             }.onFailure { err ->
                 _transientState.update {
@@ -911,6 +977,10 @@ class SelahViewModel(
         val showReflection: Boolean,
         val feelings: List<String>,
         val interests: List<String>,
+        val challenges: String,
+        val plans: String,
+        val recentInteractions: String,
+        val calendarContextEnabled: Boolean,
         val fontStyle: VerseFontStyle,
         val autoFontStyle: Boolean,
         val fontScale: Float,

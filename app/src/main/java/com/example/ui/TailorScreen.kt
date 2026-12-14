@@ -104,18 +104,18 @@ fun TailorScreen(
     val context = LocalContext.current
     val s = uiState.settings
 
-    var rotationHour by remember(s.updatedAt) { mutableIntStateOf(s.rotationHour.toInt()) }
-    var rotationMinute by remember(s.updatedAt) { mutableIntStateOf(s.rotationMinute.toInt()) }
-    var cycleInterval by remember(s.updatedAt) { mutableStateOf(s.cycleIntervalEnum) }
-    var translation by remember(s.updatedAt) { mutableStateOf(BibleTranslation.fromRaw(s.translation)) }
-    var selectedFeelings by remember(s.updatedAt) { mutableStateOf(s.currentFeelings) }
-    var challenges by remember(s.updatedAt) { mutableStateOf(s.challenges) }
-    var plans by remember(s.updatedAt) { mutableStateOf(s.plans) }
-    var selectedInterests by remember(s.updatedAt) { mutableStateOf(s.interests) }
-    var recentInteractions by remember(s.updatedAt) { mutableStateOf(s.recentInteractions) }
-    var calendarEnabled by remember(s.updatedAt) { mutableStateOf(s.calendarContextEnabled) }
-    var autoRotateEnabled by remember(s.updatedAt) { mutableStateOf(s.autoRotateEnabled) }
-    var showReflectionOnWallpaper by remember(s.updatedAt) { mutableStateOf(s.showReflectionOnWallpaper) }
+    var rotationHour by remember(s.rotationHour) { mutableIntStateOf(s.rotationHour.toInt()) }
+    var rotationMinute by remember(s.rotationMinute) { mutableIntStateOf(s.rotationMinute.toInt()) }
+    var cycleInterval by remember(s.cycleInterval) { mutableStateOf(s.cycleIntervalEnum) }
+    var translation by remember(s.translation) { mutableStateOf(BibleTranslation.fromRaw(s.translation)) }
+    var selectedFeelings by remember(s.currentFeelings) { mutableStateOf(s.currentFeelings) }
+    var challenges by remember(s.challenges) { mutableStateOf(s.challenges) }
+    var plans by remember(s.plans) { mutableStateOf(s.plans) }
+    var selectedInterests by remember(s.interests) { mutableStateOf(s.interests) }
+    var recentInteractions by remember(s.recentInteractions) { mutableStateOf(s.recentInteractions) }
+    var calendarEnabled by remember(s.calendarContextEnabled) { mutableStateOf(s.calendarContextEnabled) }
+    var autoRotateEnabled by remember(s.autoRotateEnabled) { mutableStateOf(s.autoRotateEnabled) }
+    var showReflectionOnWallpaper by remember(s.showReflectionOnWallpaper) { mutableStateOf(s.showReflectionOnWallpaper) }
 
     var showTimePickerDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
