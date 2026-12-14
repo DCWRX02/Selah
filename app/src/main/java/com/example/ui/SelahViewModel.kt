@@ -10,6 +10,7 @@ import com.example.data.firebase.SelahFirestoreRepository
 import com.example.data.local.ActiveWallpaperStore
 import com.example.data.local.CalendarContextReader
 import com.example.data.local.FullBibleCatalog
+import com.example.data.local.ManualAiQuotaPolicy
 import com.example.data.local.PendingBackgroundCycle
 import com.example.data.local.QuietHoursPolicy
 import com.example.data.local.TailorContextMatcher
@@ -30,6 +31,7 @@ import com.example.data.model.WallpaperPalette
 import com.example.data.model.WallpaperScene
 import com.example.scheduler.BackgroundCycleArchiver
 import com.example.scheduler.DailyRotationScheduler
+import com.example.scheduler.OfflineRotationVault
 import com.example.widget.SelahWidgetProvider
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -340,7 +342,7 @@ class SelahViewModel(
             localStore.hasMissedCycleDuringQuietHours() &&
             localStore.isIntervalDueForAutoCraft(current.settings)
         ) {
-            craftNewTailoredPairing(markAsDailyRotation = true)
+            craftNewTailoredPairing(markAsDailyRotation = true, isManualRefresh = false)
         }
     }
 
@@ -501,7 +503,7 @@ class SelahViewModel(
                     }
                     hasTriggeredInitialBootstrap = true
                     if (shouldAutoCraft) {
-                        craftNewTailoredPairing(markAsDailyRotation = true)
+                        craftNewTailoredPairing(markAsDailyRotation = true, isManualRefresh = false)
                     }
                 }
             }
@@ -534,9 +536,49 @@ class SelahViewModel(
         _transientState.update { it.copy(errorMessage = null, statusMessage = null) }
     }
 
+    private fun buildOnDeviceTailoredPairing(
+        tailorProfile: TailorProfile,
+        settings: UserSettings,
+        seenKeys: Set<String>,
+        previousScene: WallpaperScene?,
+        previousMotion: MotionStyle?,
+        previousPalette: WallpaperPalette?
+    ): DailyPairing {
+        val (entry, matchedLabel) = localStore.popNextUnseenDeckVerseForForeground(tailorProfile)
+            ?: throw IllegalStateException("Full Bible dataset unavailable; refusing to repeat verse.")
+        val snapshot = OfflineRotationVault.buildSnapshotForDeckVerse(
+            verse = entry,
+            seenCombinationKeys = seenKeys,
+            scheduleLabel = settings.formattedScheduleBadge(),
+            showReflection = settings.showReflectionOnWallpaper,
+            previousScene = previousScene,
+            previousMotion = previousMotion,
+            previousPalette = previousPalette,
+            cycleContextPrefix = "Tailored",
+            tailorProfile = tailorProfile,
+            matchedTailorLabel = matchedLabel
+        )
+        return DailyPairing(
+            userId = currentUserId,
+            combinationKey = snapshot.combinationKey,
+            verseReference = snapshot.verseReference,
+            verseText = snapshot.verseText,
+            translation = snapshot.translation,
+            tailoredNote = snapshot.tailoredNote,
+            contextSummary = snapshot.contextSummary,
+            sceneId = snapshot.scene.name,
+            motionStyle = snapshot.motion.name,
+            paletteId = snapshot.palette.name,
+            favorite = false,
+            active = true,
+            scheduledDate = SelahHelpers.todayIsoDate()
+        )
+    }
+
     fun craftNewTailoredPairing(
         markAsDailyRotation: Boolean = false,
-        settingsOverride: UserSettings? = null
+        settingsOverride: UserSettings? = null,
+        isManualRefresh: Boolean = !markAsDailyRotation
     ) {
         if (_transientState.value.isCrafting) return
         viewModelScope.launch {
@@ -574,71 +616,117 @@ class SelahViewModel(
                     addAll(localStore.getRecentShownReferences(limit = 120))
                 }
 
-                var crafted = aiService.craftTailoredPairing(
-                    userId = currentUserId,
-                    settings = settings,
-                    upcomingCalendar = calendarSignals,
-                    seenCombinationKeys = seenKeys,
-                    seenReferences = seenRefs,
-                    previousScene = state.activePairing?.scene,
-                    previousMotion = state.activePairing?.motion,
-                    previousPalette = state.activePairing?.palette
-                )
+                val manualAiCapHit = isManualRefresh && localStore.isManualAiCapReachedToday()
+                var usedOnDeviceAiFallback = false
+                var crafted: DailyPairing
 
-                // Strict non-repeating enforcement against the single-source-of-truth shownVerseIds
-                // and persisted shuffle-bag deck: if AI returns any previously shown or current verse,
-                // retry once with Tailor-matched guaranteed unseen candidates from the 66-book deck,
-                // then pop a Tailor-prioritized unseen verse from the deck so duplicates are impossible.
-                if (localStore.isReferenceAlreadyShown(crafted.verseReference)) {
-                    val unseenCandidates = localStore.peekUpcomingUnseenReferences(
-                        count = 10,
-                        tailorProfile = tailorProfile
-                    )
-                    crafted = aiService.craftTailoredPairing(
-                        userId = currentUserId,
+                if (manualAiCapHit) {
+                    // Daily 10-verse manual AI cap reached: skip Gemini API and deliver a fresh,
+                    // non-repeating Tailor-scored verse directly from the bundled 66-book Bible deck.
+                    crafted = buildOnDeviceTailoredPairing(
+                        tailorProfile = tailorProfile,
                         settings = settings,
-                        upcomingCalendar = calendarSignals,
-                        seenCombinationKeys = seenKeys,
-                        seenReferences = seenRefs + crafted.verseReference,
+                        seenKeys = seenKeys,
                         previousScene = state.activePairing?.scene,
                         previousMotion = state.activePairing?.motion,
-                        previousPalette = state.activePairing?.palette,
-                        suggestedUnseenReferences = unseenCandidates
+                        previousPalette = state.activePairing?.palette
                     )
-                }
-                if (localStore.isReferenceAlreadyShown(crafted.verseReference)) {
-                    val (entry, matchedLabel) = localStore.popNextUnseenDeckVerseForForeground(tailorProfile)
-                        ?: throw IllegalStateException("Full Bible dataset unavailable; refusing to repeat verse.")
-                    val uniqueKey = SelahHelpers.buildCombinationKey(
-                        entry.reference,
-                        crafted.scene,
-                        crafted.motion,
-                        crafted.palette
-                    )
-                    val note = if (tailorProfile.hasSignals()) {
-                        TailorContextMatcher.buildTailoredReflectionNote(entry, tailorProfile, matchedLabel)
-                    } else {
-                        FullBibleCatalog.buildReflectionNote(entry)
-                    }
-                    val summary = if (tailorProfile.hasSignals()) {
-                        TailorContextMatcher.buildTailoredContextSummary(
-                            cycleContextPrefix = "Tailored",
-                            timeLabel = "",
-                            profile = tailorProfile,
-                            matchedLabel = matchedLabel,
-                            bookName = entry.bookName
+                } else {
+                    var aiCrafted: DailyPairing? = null
+                    try {
+                        var candidate = aiService.craftTailoredPairing(
+                            userId = currentUserId,
+                            settings = settings,
+                            upcomingCalendar = calendarSignals,
+                            seenCombinationKeys = seenKeys,
+                            seenReferences = seenRefs,
+                            previousScene = state.activePairing?.scene,
+                            previousMotion = state.activePairing?.motion,
+                            previousPalette = state.activePairing?.palette
                         )
-                    } else {
-                        "Fresh Scripture · ${entry.bookName}"
+
+                        // Strict non-repeating enforcement against the single-source-of-truth shownVerseIds
+                        // and persisted shuffle-bag deck: if AI returns any previously shown or current verse,
+                        // retry once with Tailor-matched guaranteed unseen candidates from the 66-book deck,
+                        // then pop a Tailor-prioritized unseen verse from the deck so duplicates are impossible.
+                        if (localStore.isReferenceAlreadyShown(candidate.verseReference)) {
+                            val unseenCandidates = localStore.peekUpcomingUnseenReferences(
+                                count = 10,
+                                tailorProfile = tailorProfile
+                            )
+                            candidate = aiService.craftTailoredPairing(
+                                userId = currentUserId,
+                                settings = settings,
+                                upcomingCalendar = calendarSignals,
+                                seenCombinationKeys = seenKeys,
+                                seenReferences = seenRefs + candidate.verseReference,
+                                previousScene = state.activePairing?.scene,
+                                previousMotion = state.activePairing?.motion,
+                                previousPalette = state.activePairing?.palette,
+                                suggestedUnseenReferences = unseenCandidates
+                            )
+                        }
+                        if (localStore.isReferenceAlreadyShown(candidate.verseReference)) {
+                            val (entry, matchedLabel) = localStore.popNextUnseenDeckVerseForForeground(tailorProfile)
+                                ?: throw IllegalStateException("Full Bible dataset unavailable; refusing to repeat verse.")
+                            val uniqueKey = SelahHelpers.buildCombinationKey(
+                                entry.reference,
+                                candidate.scene,
+                                candidate.motion,
+                                candidate.palette
+                            )
+                            val note = if (tailorProfile.hasSignals()) {
+                                TailorContextMatcher.buildTailoredReflectionNote(entry, tailorProfile, matchedLabel)
+                            } else {
+                                FullBibleCatalog.buildReflectionNote(entry)
+                            }
+                            val summary = if (tailorProfile.hasSignals()) {
+                                TailorContextMatcher.buildTailoredContextSummary(
+                                    cycleContextPrefix = "Tailored",
+                                    timeLabel = "",
+                                    profile = tailorProfile,
+                                    matchedLabel = matchedLabel,
+                                    bookName = entry.bookName
+                                )
+                            } else {
+                                "Fresh Scripture · ${entry.bookName}"
+                            }
+                            candidate = candidate.copy(
+                                combinationKey = if (uniqueKey in seenKeys) "${uniqueKey}_${System.currentTimeMillis() % 100000}" else uniqueKey,
+                                verseReference = entry.reference,
+                                verseText = entry.text,
+                                translation = "KJV",
+                                tailoredNote = note,
+                                contextSummary = summary
+                            )
+                        }
+                        aiCrafted = candidate
+                        if (isManualRefresh) {
+                            localStore.recordManualAiRefreshUsed()
+                        }
+                    } catch (e: CancellationException) {
+                        if (e is TimeoutCancellationException) {
+                            Log.w(TAG, "AI verse crafting timed out after retry; falling back to on-device Tailor deck", e)
+                        } else {
+                            throw e
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "AI verse crafting unavailable; falling back to on-device Tailor deck", e)
                     }
-                    crafted = crafted.copy(
-                        combinationKey = if (uniqueKey in seenKeys) "${uniqueKey}_${System.currentTimeMillis() % 100000}" else uniqueKey,
-                        verseReference = entry.reference,
-                        verseText = entry.text,
-                        translation = "KJV",
-                        tailoredNote = note,
-                        contextSummary = summary
-                    )
+
+                    if (aiCrafted != null) {
+                        crafted = aiCrafted
+                    } else {
+                        usedOnDeviceAiFallback = true
+                        crafted = buildOnDeviceTailoredPairing(
+                            tailorProfile = tailorProfile,
+                            settings = settings,
+                            seenKeys = seenKeys,
+                            previousScene = state.activePairing?.scene,
+                            previousMotion = state.activePairing?.motion,
+                            previousPalette = state.activePairing?.palette
+                        )
+                    }
                 }
 
                 val activeIds = state.pairings
@@ -684,10 +772,18 @@ class SelahViewModel(
                             quietHoursEndMinutes = settings.quietHoursEndClamped
                         )
                     }
+                    val statusText = when {
+                        manualAiCapHit ->
+                            "You've reached today's ${ManualAiQuotaPolicy.DAILY_MANUAL_AI_LIMIT}-verse AI crafting limit. Using offline Tailor matching until tomorrow · ${saved.verseReference}"
+                        usedOnDeviceAiFallback ->
+                            "New offline Tailor pairing ready: ${saved.verseReference}"
+                        else ->
+                            "New pairing ready: ${saved.verseReference}"
+                    }
                     _transientState.update {
                         it.copy(
                             isCrafting = false,
-                            statusMessage = "New pairing ready: ${saved.verseReference}"
+                            statusMessage = statusText
                         )
                     }
                 }.onFailure { err ->
@@ -985,10 +1081,11 @@ class SelahViewModel(
                 if (craftImmediately) {
                     // Pass updatedSettings directly so crafting never races ahead of Firestore's
                     // snapshot listener and is 100% guaranteed to use the freshly entered Tailor inputs.
-                    // Manual crafting always works even during Quiet Hours.
+                    // Manual crafting always works even during Quiet Hours (and counts toward the 10/day AI cap).
                     craftNewTailoredPairing(
                         markAsDailyRotation = false,
-                        settingsOverride = updatedSettings
+                        settingsOverride = updatedSettings,
+                        isManualRefresh = true
                     )
                 }
             }.onFailure { err ->

@@ -47,9 +47,20 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 
 /**
  * Crafts personalized, non-repeating Bible verse + HD moving wallpaper pairings
- * using Firebase AI Logic (Gemini 4 Hydrogen with automatic failover to Gemini 3.5 Flash-Lite).
+ * using Firebase AI Logic (Gemini 3.5 Flash-Lite with ThinkingLevel.MINIMAL as primary,
+ * retrying once on transient timeouts/overload before callers fall back to on-device
+ * Tailor-matched selection from the bundled 66-book Bible dataset).
  */
 class SelahAiService {
+
+    companion object {
+        const val PRIMARY_MODEL_NAME: String = "gemini-3.5-flash-lite"
+        const val BACKUP_MODEL_NAME: String = "gemini-3.5-flash-lite"
+        val PRIMARY_THINKING_LEVEL: ThinkingLevel = ThinkingLevel.MINIMAL
+        val BACKUP_THINKING_LEVEL: ThinkingLevel = ThinkingLevel.MINIMAL
+        const val PRIMARY_ATTEMPT_TIMEOUT_MS: Long = PRIMARY_TIMEOUT_MS
+        const val BACKUP_ATTEMPT_TIMEOUT_MS: Long = FALLBACK_TIMEOUT_MS
+    }
 
     private val pairingSchema = Schema.obj(
         properties = mapOf(
@@ -79,15 +90,15 @@ class SelahAiService {
 
     private val primaryModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-4-hydrogen",
-            generationConfig = buildConfig(ThinkingLevel.LOW)
+            modelName = PRIMARY_MODEL_NAME,
+            generationConfig = buildConfig(PRIMARY_THINKING_LEVEL)
         )
     }
 
-    private val fallbackModel: GenerativeModel by lazy {
+    private val retryModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = buildConfig(ThinkingLevel.MINIMAL)
+            modelName = BACKUP_MODEL_NAME,
+            generationConfig = buildConfig(BACKUP_THINKING_LEVEL)
         )
     }
 
@@ -106,17 +117,17 @@ class SelahAiService {
 
     private suspend fun <T> runWithFallback(block: suspend (GenerativeModel) -> T): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_ATTEMPT_TIMEOUT_MS) { block(primaryModel) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; failing over", e)
+            Log.w(TAG, "Primary model ($PRIMARY_MODEL_NAME) timed out after ${PRIMARY_ATTEMPT_TIMEOUT_MS}ms; retrying once", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model hit transient error; failing over", e)
+            Log.w(TAG, "Primary model ($PRIMARY_MODEL_NAME) hit transient error; retrying once", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return withTimeout(BACKUP_ATTEMPT_TIMEOUT_MS) { block(retryModel) }
     }
 
     suspend fun craftTailoredPairing(

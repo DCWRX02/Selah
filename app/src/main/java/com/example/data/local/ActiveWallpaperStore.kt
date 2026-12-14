@@ -261,6 +261,51 @@ class ActiveWallpaperStore(context: Context) {
     }
 
     /**
+     * Returns the number of manual AI refresh taps ("Save & Craft" / manual refresh) used on the
+     * current local calendar day. Resets automatically at local midnight when the date rolls over.
+     * Automatic scheduled alarms and screen-unlock cycles never increment this counter.
+     */
+    fun getManualAiRefreshCountToday(nowMillis: Long = System.currentTimeMillis()): Int {
+        synchronized(STORE_LOCK) {
+            val today = ManualAiQuotaPolicy.localCalendarDateKey(nowMillis)
+            val storedDate = prefs.getString(KEY_MANUAL_AI_REFRESH_DATE, null)
+            val storedCount = prefs.getInt(KEY_MANUAL_AI_REFRESH_COUNT, 0)
+            return ManualAiQuotaPolicy.effectiveUsedCount(storedDate, storedCount, today)
+        }
+    }
+
+    fun isManualAiCapReachedToday(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        synchronized(STORE_LOCK) {
+            val today = ManualAiQuotaPolicy.localCalendarDateKey(nowMillis)
+            val storedDate = prefs.getString(KEY_MANUAL_AI_REFRESH_DATE, null)
+            val storedCount = prefs.getInt(KEY_MANUAL_AI_REFRESH_COUNT, 0)
+            return ManualAiQuotaPolicy.isCapReached(storedDate, storedCount, today)
+        }
+    }
+
+    /**
+     * Records 1 manual AI refresh tap for the current local calendar day using synchronous `.commit()`.
+     * Automatically resets the counter to `1` if the stored date is from a previous day.
+     */
+    fun recordManualAiRefreshUsed(nowMillis: Long = System.currentTimeMillis()): Int {
+        synchronized(STORE_LOCK) {
+            val today = ManualAiQuotaPolicy.localCalendarDateKey(nowMillis)
+            val storedDate = prefs.getString(KEY_MANUAL_AI_REFRESH_DATE, null)
+            val storedCount = prefs.getInt(KEY_MANUAL_AI_REFRESH_COUNT, 0)
+            val (nextDate, nextCount) = ManualAiQuotaPolicy.nextStateAfterManualAiUse(
+                storedDate = storedDate,
+                storedCount = storedCount,
+                todayDate = today
+            )
+            prefs.edit()
+                .putString(KEY_MANUAL_AI_REFRESH_DATE, nextDate)
+                .putInt(KEY_MANUAL_AI_REFRESH_COUNT, nextCount)
+                .commit()
+            return nextCount
+        }
+    }
+
+    /**
      * Atomically commits a Gemini-crafted Tailor-prioritized pairing created during a background
      * scheduled alarm into `shownVerseIds`, active wallpaper storage, dedup guard, and the
      * Firestore archive queue.
@@ -1161,6 +1206,8 @@ class ActiveWallpaperStore(context: Context) {
         private const val KEY_QUIET_HOURS_START_MINUTES = "quiet_hours_start_minutes"
         private const val KEY_QUIET_HOURS_END_MINUTES = "quiet_hours_end_minutes"
         private const val KEY_MISSED_CYCLE_DURING_QUIET_HOURS = "missed_cycle_during_quiet_hours"
+        private const val KEY_MANUAL_AI_REFRESH_DATE = "manual_ai_refresh_date"
+        private const val KEY_MANUAL_AI_REFRESH_COUNT = "manual_ai_refresh_count"
         private const val KEY_REVISION = "revision"
 
         val CYCLE_CHANGE_KEYS: Set<String> = setOf(

@@ -26,6 +26,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -122,7 +123,12 @@ fun SelahAuthenticatedApp(
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage
         if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
+            val duration = if (msg.contains("AI crafting limit", ignoreCase = true)) {
+                SnackbarDuration.Long
+            } else {
+                SnackbarDuration.Short
+            }
+            snackbarHostState.showSnackbar(message = msg, duration = duration)
             viewModel.clearMessages()
         }
     }
