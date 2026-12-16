@@ -20,7 +20,7 @@ import kotlin.math.min
 class AnimatedGifEncoder(
     private val width: Int,
     private val height: Int,
-    private val delayCentiseconds: Int = 9 // ~11.1 fps (22 frames ≈ 2.0s seamless loop)
+    private val delayCentiseconds: Int = 17 // 170 ms/frame (~5.9 fps; 25 frames = 4.25s calm seamless loop)
 ) {
 
     init {

@@ -23,7 +23,16 @@ class AnimatedGifEncoderTest {
     fun animatedGifEncoder_producesSpecValidLoopingMultiFrameGifDecodableByImageIO() {
         val width = 96
         val height = 160
-        val frameCount = 22
+        val frameCount = ArchiveGifShareHelper.FRAME_COUNT
+        val delayCs = ArchiveGifShareHelper.FRAME_DELAY_CS
+
+        assertTrue("Frame count should be 24..26 for smooth calm loop", frameCount in 24..26)
+        assertTrue("Frame delay should be 16..18 cs above app delay clamps", delayCs in 16..18)
+        val totalDurationCs = frameCount * delayCs
+        assertTrue(
+            "Total loop duration ($totalDurationCs cs) should be 4.0..4.5 seconds",
+            totalDurationCs in 400..450
+        )
 
         val frames = List(frameCount) { f ->
             IntArray(width * height) { idx ->
@@ -41,7 +50,7 @@ class AnimatedGifEncoderTest {
         AnimatedGifEncoder(
             width = width,
             height = height,
-            delayCentiseconds = 9
+            delayCentiseconds = delayCs
         ).encode(
             frames = frames,
             output = out,
@@ -69,12 +78,28 @@ class AnimatedGifEncoderTest {
             ImageIO.createImageInputStream(ByteArrayInputStream(bytes)).use { iis ->
                 reader.input = iis
                 val decodedCount = reader.getNumImages(true)
-                assertEquals("All 22 frames must decode cleanly", frameCount, decodedCount)
+                assertEquals("All $frameCount frames must decode cleanly", frameCount, decodedCount)
 
                 for (f in 0 until frameCount) {
                     val img = reader.read(f)
                     assertEquals(width, img.width)
                     assertEquals(height, img.height)
+
+                    val meta = reader.getImageMetadata(f)
+                    val root = meta.getAsTree("javax_imageio_gif_image_1.0")
+                    var frameDelayAttr: String? = null
+                    val children = root.childNodes
+                    for (c in 0 until children.length) {
+                        val node = children.item(c)
+                        if (node.nodeName == "GraphicControlExtension") {
+                            frameDelayAttr = node.attributes.getNamedItem("delayTime")?.nodeValue
+                        }
+                    }
+                    assertEquals(
+                        "Frame $f GCE delayTime must equal $delayCs centiseconds",
+                        delayCs.toString(),
+                        frameDelayAttr
+                    )
                 }
             }
         } finally {
@@ -103,7 +128,11 @@ class AnimatedGifEncoderTest {
         }
 
         val out = ByteArrayOutputStream()
-        AnimatedGifEncoder(width = size, height = size, delayCentiseconds = 9).encode(frames, out)
+        AnimatedGifEncoder(
+            width = size,
+            height = size,
+            delayCentiseconds = ArchiveGifShareHelper.FRAME_DELAY_CS
+        ).encode(frames, out)
         val bytes = out.toByteArray()
 
         val reader = ImageIO.getImageReadersByFormatName("gif").next()

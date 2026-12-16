@@ -76,15 +76,15 @@ data class GifRenderProgress(
 
 /**
  * Self-contained off-screen canvas renderer and native Android GIF share helper for Rheme Archive
- * pairings. Renders a seamless ~2-second looping animated GIF (22 frames at ~11 fps) matching
- * Rheme's moving wallpaper visuals, readability scrim, and user typography settings, with dynamic
- * long-verse auto-fit scaling, automatic cache cleanup, 9:16 Story / 1:1 Square support, and a
- * subtle "RHEME" watermark along the bottom edge.
+ * pairings. Renders a calm, meditative ~4.25-second seamless looping animated GIF (25 frames at
+ * 170 ms/frame, ~5.9 fps) matching Rheme's moving wallpaper visuals, readability scrim, and user
+ * typography settings, with dynamic long-verse auto-fit scaling, automatic cache cleanup,
+ * 9:16 Story / 1:1 Square support, and a subtle "RHEME" watermark along the bottom edge.
  */
 object ArchiveGifShareHelper {
 
-    private const val FRAME_COUNT = 22
-    private const val FRAME_DELAY_CS = 9 // 90 ms/frame (~11.1 fps) -> ~2.0s seamless loop
+    internal const val FRAME_COUNT = 25
+    internal const val FRAME_DELAY_CS = 17 // 170 ms/frame (~5.9 fps) -> 4.25s calm seamless loop
     private const val SHARED_GIFS_DIR = "shared_gifs"
     private const val EXPORT_FILE_NAME = "rheme-verse.gif"
 
@@ -96,7 +96,7 @@ object ArchiveGifShareHelper {
         ParticleSeed(
             xRatio = ((sin(seed) * 0.5f + 0.5f) * 0.94f + 0.03f),
             yRatio = ((cos(seed * 1.7f) * 0.5f + 0.5f)),
-            cyclesPerLoop = 1,
+            phaseOffset = (idx.toFloat() / 42f),
             radiusFactor = 0.55f + (idx % 5) * 0.25f,
             phase = seed * 0.9f
         )
@@ -554,13 +554,14 @@ object ArchiveGifShareHelper {
             h: Float,
             theta: Float
         ) {
-            // Center-crop scale covers both 9:16 portrait and 1:1 square cleanly without distortion
+            // Center-crop scale covers both 9:16 portrait and 1:1 square cleanly without distortion.
+            // Subtle breathing zoom & capped drift keep the 4.25s loop calm and meditative.
             val scaleBase = max(w / bmp.width.toFloat(), h / bmp.height.toFloat())
-            val zoom = 1.075f + 0.035f * sin(theta)
+            val zoom = 1.055f + 0.016f * sin(theta)
             val drawW = bmp.width * scaleBase * zoom
             val drawH = bmp.height * scaleBase * zoom
-            val maxShiftX = (drawW - w) * 0.42f
-            val maxShiftY = (drawH - h) * 0.42f
+            val maxShiftX = min((drawW - w) * 0.18f, w * 0.024f)
+            val maxShiftY = min((drawH - h) * 0.18f, h * 0.024f)
             val dx = (w - drawW) / 2f + sin(theta) * maxShiftX
             val dy = (h - drawH) / 2f + cos(theta) * maxShiftY
             canvas.drawBitmap(bmp, null, RectF(dx, dy, dx + drawW, dy + drawH), bitmapPaint)
@@ -592,7 +593,7 @@ object ArchiveGifShareHelper {
                     val steps = 16
                     for (i in 0..steps) {
                         val x = w * i / steps
-                        val wave = sin(theta + i * 0.55f + band * 1.4f) * h * 0.055f
+                        val wave = sin(theta + i * 0.55f + band * 1.4f) * h * 0.032f
                         path.lineTo(x, baseY + wave)
                     }
                     path.lineTo(w, baseY + h * 0.16f)
@@ -603,8 +604,8 @@ object ArchiveGifShareHelper {
                     canvas.drawPath(path, fxPaint)
                 }
             } else {
-                val sunX = w * (0.5f + 0.06f * sin(theta))
-                val sunY = h * (0.62f + 0.02f * cos(theta))
+                val sunX = w * (0.5f + 0.028f * sin(theta))
+                val sunY = h * (0.62f + 0.012f * cos(theta))
                 fxPaint.style = Paint.Style.FILL
                 fxPaint.shader = RadialGradient(
                     sunX, sunY, max(w, h) * 0.68f,
@@ -661,11 +662,12 @@ object ArchiveGifShareHelper {
                 MotionStyle.GOLDEN_MOTES -> {
                     fxPaint.style = Paint.Style.FILL
                     particles.forEach { p ->
-                        val progress = (p.yRatio - loopProgress * p.cyclesPerLoop) % 1f
-                        val y = (if (progress < 0f) progress + 1f else progress) * h
-                        val x = (p.xRatio + 0.03f * sin(theta + p.phase)) * w
-                        val twinkle = (0.45f + 0.55f * sin(theta + p.phase)).coerceIn(0.18f, 1f)
-                        fxPaint.color = Color.argb((155 * twinkle).toInt(), r, g, b)
+                        val phaseLoop = (loopProgress + p.phaseOffset) % 1f
+                        val envelope = sin(phaseLoop * PI).toFloat().coerceIn(0f, 1f)
+                        val y = ((p.yRatio - phaseLoop * 0.24f + 1f) % 1f) * h
+                        val x = (p.xRatio + 0.015f * sin(theta + p.phase)) * w
+                        val twinkle = (0.55f + 0.45f * sin(theta + p.phase)).coerceIn(0.25f, 1f)
+                        fxPaint.color = Color.argb((150 * twinkle * envelope).toInt(), r, g, b)
                         canvas.drawCircle(x, y, (2.6f * p.radiusFactor) * (minDim / 400f), fxPaint)
                     }
                 }
@@ -675,8 +677,8 @@ object ArchiveGifShareHelper {
                     particles.forEach { p ->
                         val x = p.xRatio * w
                         val y = p.yRatio * h * 0.76f
-                        val twinkle = (0.25f + 0.75f * (sin(theta + p.phase) * 0.5f + 0.5f))
-                        fxPaint.color = Color.argb((215 * twinkle).toInt(), 255, 248, 234)
+                        val twinkle = (0.35f + 0.65f * (sin(theta + p.phase) * 0.5f + 0.5f))
+                        fxPaint.color = Color.argb((210 * twinkle).toInt(), 255, 248, 234)
                         canvas.drawCircle(x, y, (2.0f * p.radiusFactor) * (minDim / 400f), fxPaint)
                     }
                 }
@@ -684,8 +686,8 @@ object ArchiveGifShareHelper {
                 MotionStyle.MORNING_MIST -> {
                     fxPaint.style = Paint.Style.FILL
                     for (layer in 0..3) {
-                        val cy = h * (0.28f + layer * 0.18f) + sin(theta + layer) * h * 0.025f
-                        val cx = w * (0.5f + 0.20f * sin(theta + layer * 1.6f))
+                        val cy = h * (0.28f + layer * 0.18f) + sin(theta + layer) * h * 0.014f
+                        val cx = w * (0.5f + 0.09f * sin(theta + layer * 1.6f))
                         fxPaint.shader = RadialGradient(
                             cx, cy, minDim * 0.72f,
                             Color.argb(46, 248, 244, 236),
@@ -702,8 +704,8 @@ object ArchiveGifShareHelper {
                     fxPaint.strokeWidth = 2.2f * (minDim / 400f)
                     for (ring in 0..4) {
                         val cycle = ((loopProgress + ring * 0.2f) % 1f)
-                        val radius = minDim * (0.08f + cycle * 0.44f)
-                        val alpha = ((1f - cycle) * 105f).toInt().coerceIn(0, 255)
+                        val radius = minDim * (0.08f + cycle * 0.34f)
+                        val alpha = ((1f - cycle) * 98f).toInt().coerceIn(0, 255)
                         fxPaint.color = Color.argb(alpha, r, g, b)
                         canvas.drawOval(
                             w * 0.5f - radius,
@@ -718,13 +720,14 @@ object ArchiveGifShareHelper {
                 MotionStyle.LANTERN_GLOW -> {
                     fxPaint.style = Paint.Style.FILL
                     particles.take(16).forEach { p ->
-                        val progress = (p.yRatio - loopProgress * p.cyclesPerLoop) % 1f
-                        val y = (if (progress < 0f) progress + 1f else progress) * h
-                        val x = (p.xRatio + 0.04f * cos(theta + p.phase)) * w
+                        val phaseLoop = (loopProgress + p.phaseOffset) % 1f
+                        val envelope = sin(phaseLoop * PI).toFloat().coerceIn(0f, 1f)
+                        val y = ((p.yRatio - phaseLoop * 0.22f + 1f) % 1f) * h
+                        val x = (p.xRatio + 0.018f * cos(theta + p.phase)) * w
                         val rad = (14f * p.radiusFactor) * (minDim / 400f)
                         fxPaint.shader = RadialGradient(
                             x, y, rad,
-                            Color.argb(100, r, g, b),
+                            Color.argb((105 * envelope).toInt(), r, g, b),
                             Color.TRANSPARENT,
                             Shader.TileMode.CLAMP
                         )
@@ -736,15 +739,15 @@ object ArchiveGifShareHelper {
                 MotionStyle.WIND_PETALS -> {
                     fxPaint.style = Paint.Style.FILL
                     particles.take(24).forEach { p ->
-                        val xProg = (p.xRatio + loopProgress) % 1f
-                        val yProg = (p.yRatio + loopProgress) % 1f
-                        val x = xProg * w
-                        val y = yProg * h + sin(theta + p.phase) * 14f
+                        val phaseLoop = (loopProgress + p.phaseOffset) % 1f
+                        val envelope = sin(phaseLoop * PI).toFloat().coerceIn(0f, 1f)
+                        val x = ((p.xRatio + phaseLoop * 0.30f) % 1f) * w
+                        val y = ((p.yRatio + phaseLoop * 0.24f) % 1f) * h + sin(theta + p.phase) * 7f
                         val size = (4.5f * p.radiusFactor) * (minDim / 400f)
-                        fxPaint.color = Color.argb(135, r, g, b)
+                        fxPaint.color = Color.argb((135 * envelope).toInt(), r, g, b)
                         canvas.save()
                         canvas.translate(x, y)
-                        canvas.rotate((loopProgress * 360f + p.phase * 40f) % 360f)
+                        canvas.rotate(sin(theta + p.phase) * 35f + p.phase * 18f)
                         canvas.drawOval(-size, -size * 0.45f, size, size * 0.45f, fxPaint)
                         canvas.restore()
                     }
@@ -987,7 +990,7 @@ object ArchiveGifShareHelper {
     private data class ParticleSeed(
         val xRatio: Float,
         val yRatio: Float,
-        val cyclesPerLoop: Int,
+        val phaseOffset: Float,
         val radiusFactor: Float,
         val phase: Float
     )
