@@ -69,6 +69,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -91,11 +92,24 @@ fun ArchiveScreen(
     var shareProgress by remember {
         mutableStateOf(GifRenderProgress(0f, "Preparing moving canvas..."))
     }
+    var readyGifFile by remember { mutableStateOf<File?>(null) }
+    var isSavingGif by remember { mutableStateOf(false) }
+    var isGifSaved by remember { mutableStateOf(false) }
     var shareJob by remember { mutableStateOf<Job?>(null) }
     var shareGeneration by remember { mutableStateOf(0) }
 
     DisposableEffect(Unit) {
         onDispose { shareJob?.cancel() }
+    }
+
+    fun dismissShareDialog() {
+        shareGeneration += 1
+        shareJob?.cancel()
+        shareJob = null
+        readyGifFile = null
+        isSavingGif = false
+        isGifSaved = false
+        sharingPairing = null
     }
 
     fun startShareAsGif(
@@ -107,6 +121,9 @@ fun ArchiveScreen(
         shareJob?.cancel()
         shareAspectRatio = aspectRatio
         sharingPairing = pairing
+        readyGifFile = null
+        isSavingGif = false
+        isGifSaved = false
         shareProgress = GifRenderProgress(0.02f, "Preparing ${aspectRatio.shortLabel}...")
         shareJob = scope.launch {
             try {
@@ -125,15 +142,11 @@ fun ArchiveScreen(
                 )
                 withContext(Dispatchers.Main) {
                     if (shareGeneration != currentGen) return@withContext
-                    sharingPairing = null
-                    val outcome = ArchiveGifShareHelper.shareOrSaveFallback(
-                        context = context,
-                        gifFile = gifFile,
-                        pairing = pairing
+                    readyGifFile = gifFile
+                    shareProgress = shareProgress.copy(
+                        fraction = 1f,
+                        stageLabel = "Ready to share"
                     )
-                    if (outcome is ShareGifOutcome.SavedFallback) {
-                        onShowSnackbar("GIF saved! Ready to share.")
-                    }
                 }
             } catch (_: CancellationException) {
                 // User cancelled or switched aspect ratio smoothly
@@ -150,6 +163,48 @@ fun ArchiveScreen(
                     shareJob = null
                 }
             }
+        }
+    }
+
+    fun saveReadyGif() {
+        val file = readyGifFile ?: return
+        if (isSavingGif) return
+        val currentGen = shareGeneration
+        isSavingGif = true
+        scope.launch {
+            try {
+                ArchiveGifShareHelper.saveGifToDownloads(
+                    context = context,
+                    cachedGifFile = file
+                )
+                withContext(Dispatchers.Main) {
+                    if (shareGeneration == currentGen) {
+                        isSavingGif = false
+                        isGifSaved = true
+                        onShowSnackbar("GIF saved to Gallery & Downloads!")
+                    }
+                }
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (shareGeneration == currentGen) {
+                        isSavingGif = false
+                        onShowSnackbar("Could not save GIF right now. Please try again.")
+                    }
+                }
+            }
+        }
+    }
+
+    fun launchReadyGifShare(pairing: DailyPairing) {
+        val file = readyGifFile ?: return
+        val outcome = ArchiveGifShareHelper.shareOrSaveFallback(
+            context = context,
+            gifFile = file,
+            pairing = pairing
+        )
+        dismissShareDialog()
+        if (outcome is ShareGifOutcome.SavedFallback) {
+            onShowSnackbar("GIF saved to Gallery & Downloads!")
         }
     }
 
@@ -295,14 +350,15 @@ fun ArchiveScreen(
             verseReference = activeShare.verseReference,
             aspectRatio = shareAspectRatio,
             progress = shareProgress,
+            isReady = readyGifFile != null,
+            isSaving = isSavingGif,
+            isSaved = isGifSaved,
             onSelectAspectRatio = { newRatio ->
                 startShareAsGif(activeShare, newRatio)
             },
-            onCancel = {
-                shareJob?.cancel()
-                shareJob = null
-                sharingPairing = null
-            }
+            onSave = { saveReadyGif() },
+            onShare = { launchReadyGifShare(activeShare) },
+            onCancel = { dismissShareDialog() }
         )
     }
 }

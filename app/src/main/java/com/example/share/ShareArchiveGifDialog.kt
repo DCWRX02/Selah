@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -21,12 +23,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -46,12 +54,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
 /**
- * Lightweight, cancellable Material 3 progress dialog displayed while Rheme renders
- * an archived verse + moving wallpaper combination into a shareable animated GIF.
+ * Lightweight, cancellable Material 3 dialog displayed while Rheme renders an archived
+ * verse + moving wallpaper combination into an animated GIF and once it is ready to Save or Share.
  *
- * Displays a live static preview frame (rendered with the exact crop, dynamic text scaling,
- * contrast backing, and "RHEME" watermark of frame 0), a compact 9:16 Story vs. 1:1 Square
- * segmented toggle that smoothly resizes the preview and restarts rendering, and encoding progress.
+ * Displays:
+ * - A live static preview frame matching frame 0's crop, dynamic text scaling, backing, and "RHEME" watermark
+ * - A compact 9:16 Story vs. 1:1 Square toggle that smoothly animates the preview and re-renders
+ * - Progress indicator during encoding and three clear actions (Cancel, Save, Share)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,7 +68,12 @@ fun ShareArchiveGifDialog(
     verseReference: String,
     aspectRatio: GifAspectRatio,
     progress: GifRenderProgress,
+    isReady: Boolean,
+    isSaving: Boolean,
+    isSaved: Boolean,
     onSelectAspectRatio: (GifAspectRatio) -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
     onCancel: () -> Unit
 ) {
     val activePreviewBitmap = progress.previewBitmap?.takeUnless { it.isRecycled }
@@ -93,13 +107,13 @@ fun ShareArchiveGifDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
+                    imageVector = if (isReady) Icons.Rounded.CheckCircle else Icons.Rounded.AutoAwesome,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = if (isReady) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp)
                 )
                 Text(
-                    text = "Creating your moving verse...",
+                    text = if (isReady) "Ready to share" else "Creating your moving verse...",
                     style = MaterialTheme.typography.titleMedium
                 )
             }
@@ -117,7 +131,7 @@ fun ShareArchiveGifDialog(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    val maxPreviewHeight = 250.dp
+                    val maxPreviewHeight = 240.dp
                     val safeRatio = animatedRatio.coerceIn(0.5f, 1.2f)
                     val previewHeight = minOf(maxPreviewHeight, maxWidth / safeRatio)
                     val previewWidth = previewHeight * safeRatio
@@ -206,7 +220,7 @@ fun ShareArchiveGifDialog(
                 }
 
                 LinearProgressIndicator(
-                    progress = { progress.fraction.coerceIn(0f, 1f) },
+                    progress = { if (isReady) 1f else progress.fraction.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp)
@@ -218,26 +232,84 @@ fun ShareArchiveGifDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = progress.stageLabel,
+                        text = when {
+                            isSaved -> "Saved to Gallery & Downloads!"
+                            isReady -> "Ready to save or share"
+                            else -> progress.stageLabel
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isSaved) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "${(progress.fraction.coerceIn(0f, 1f) * 100).toInt()}%",
+                        text = "${((if (isReady) 1f else progress.fraction.coerceIn(0f, 1f)) * 100).toInt()}%",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(
-                onClick = onCancel,
-                modifier = Modifier.testTag("cancel_share_gif_button")
+        confirmButton = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Cancel")
+                TextButton(
+                    onClick = onCancel,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_share_gif_button")
+                ) {
+                    Text("Cancel", maxLines = 1)
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                OutlinedButton(
+                    onClick = onSave,
+                    enabled = isReady && !isSaving,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("save_share_gif_button")
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isSaved) Icons.Rounded.Check else Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (isSaved) "Saved!" else "Save",
+                        maxLines = 1
+                    )
+                }
+
+                Button(
+                    onClick = onShare,
+                    enabled = isReady,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_share_gif_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Share", maxLines = 1)
+                }
             }
         }
     )

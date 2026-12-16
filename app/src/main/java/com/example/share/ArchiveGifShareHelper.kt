@@ -43,6 +43,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -312,29 +316,117 @@ object ArchiveGifShareHelper {
         return ShareGifOutcome.SavedFallback(savedName)
     }
 
+    /**
+     * Builds a clean, collision-free timestamped filename such as `rheme-verse-20261215-192005.gif`
+     * so saving multiple verses to Gallery/Downloads never overwrites previously saved GIFs.
+     */
+    fun buildTimestampedExportFileName(
+        timeMillis: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): String {
+        val formatter = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).apply {
+            this.timeZone = timeZone
+        }
+        return "rheme-verse-${formatter.format(Date(timeMillis))}.gif"
+    }
+
+    /**
+     * Copies an already-rendered cached animated GIF [cachedGifFile] into public device storage
+     * on [Dispatchers.IO] without requiring any storage permissions:
+     * - API 29+ (Android 10+): Inserts into `MediaStore.Images.Media` (`Pictures/Rheme`) with
+     *   `IS_PENDING` so it appears immediately in Gallery/Photos, falling back to
+     *   `MediaStore.Downloads` (`Downloads/Rheme`) if needed.
+     * - API < 29: Copies cleanly into app-scoped Downloads directory.
+     *
+     * Returns the saved display filename (e.g., `rheme-verse-20261215-192005.gif`).
+     */
+    suspend fun saveGifToDownloads(
+        context: Context,
+        cachedGifFile: File,
+        displayName: String = buildTimestampedExportFileName()
+    ): String = withContext(Dispatchers.IO) {
+        saveGifToPublicStorageBlocking(context.applicationContext, cachedGifFile, displayName)
+    }
+
     private fun saveGifFallbackToDevice(context: Context, gifFile: File): String {
-        val uniqueName = "rheme-verse-${System.currentTimeMillis() % 100000}.gif"
+        return saveGifToPublicStorageBlocking(
+            context = context.applicationContext,
+            gifFile = gifFile,
+            displayName = buildTimestampedExportFileName()
+        )
+    }
+
+    private fun saveGifToPublicStorageBlocking(
+        context: Context,
+        gifFile: File,
+        displayName: String
+    ): String {
+        require(gifFile.exists() && gifFile.length() > 0L) {
+            "Rendered GIF file is unavailable to save."
+        }
+        val safeName = if (displayName.endsWith(".gif", ignoreCase = true)) {
+            displayName
+        } else {
+            "$displayName.gif"
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, EXPORT_FILE_NAME)
+            val resolver = context.contentResolver
+
+            // Primary on API 29+: MediaStore.Images.Media in Pictures/Rheme so GIF appears immediately in Gallery/Photos
+            val imageValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/gif")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Rheme")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val imageUri = runCatching {
+                resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, imageValues)
+            }.getOrNull()
+            if (imageUri != null) {
+                try {
+                    resolver.openOutputStream(imageUri)?.use { out ->
+                        gifFile.inputStream().use { input -> input.copyTo(out) }
+                    } ?: throw IllegalStateException("Unable to open MediaStore output stream.")
+                    imageValues.clear()
+                    imageValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(imageUri, imageValues, null, null)
+                    return safeName
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(imageUri, null, null) }
+                    // Fall through to Downloads below
+                }
+            }
+
+            // Secondary on API 29+: MediaStore.Downloads in Downloads/Rheme
+            val downloadValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "image/gif")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Rheme")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            if (uri != null) {
-                resolver.openOutputStream(uri)?.use { out ->
-                    gifFile.inputStream().use { input -> input.copyTo(out) }
+            val downloadUri = runCatching {
+                resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, downloadValues)
+            }.getOrNull()
+            if (downloadUri != null) {
+                try {
+                    resolver.openOutputStream(downloadUri)?.use { out ->
+                        gifFile.inputStream().use { input -> input.copyTo(out) }
+                    } ?: throw IllegalStateException("Unable to open Downloads output stream.")
+                    downloadValues.clear()
+                    downloadValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(downloadUri, downloadValues, null, null)
+                    return safeName
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(downloadUri, null, null) }
                 }
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                return EXPORT_FILE_NAME
             }
         }
+
+        // API < 29 (or fallback): app-scoped Downloads directory (zero storage permissions required)
         val fallbackDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-        val dest = File(fallbackDir, uniqueName)
+        fallbackDir.mkdirs()
+        val dest = File(fallbackDir, safeName)
         gifFile.copyTo(dest, overwrite = true)
         return dest.name
     }

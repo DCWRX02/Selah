@@ -5,12 +5,15 @@ import com.example.share.ArchiveGifShareHelper
 import com.example.share.GifAspectRatio
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.Calendar
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 
@@ -193,5 +196,32 @@ class AnimatedGifEncoderTest {
         )
 
         assertEquals(3, encodedFrames)
+    }
+
+    @Test
+    fun buildTimestampedExportFileName_formatsCleanUniqueGifNames() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val cal1 = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 15, 19, 20, 5)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val cal2 = Calendar.getInstance(utc).apply {
+            set(2026, Calendar.DECEMBER, 15, 19, 20, 6)
+            set(Calendar.MILLISECOND, 0)
+        }
+
+        val name1 = ArchiveGifShareHelper.buildTimestampedExportFileName(
+            timeMillis = cal1.timeInMillis,
+            timeZone = utc
+        )
+        val name2 = ArchiveGifShareHelper.buildTimestampedExportFileName(
+            timeMillis = cal2.timeInMillis,
+            timeZone = utc
+        )
+
+        assertEquals("rheme-verse-20261215-192005.gif", name1)
+        assertEquals("rheme-verse-20261215-192006.gif", name2)
+        assertNotEquals(name1, name2)
+        assertTrue(Regex("^rheme-verse-\\d{8}-\\d{6}\\.gif$").matches(name1))
     }
 }
