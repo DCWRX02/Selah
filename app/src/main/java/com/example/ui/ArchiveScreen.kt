@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -38,9 +39,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +59,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DailyPairing
 import com.example.data.model.SelahHelpers
+import com.example.share.ArchiveGifShareHelper
+import com.example.share.GifAspectRatio
+import com.example.share.GifRenderProgress
+import com.example.share.ShareArchiveGifDialog
+import com.example.share.ShareGifOutcome
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -65,9 +78,80 @@ fun ArchiveScreen(
     contentBottomPadding: PaddingValues,
     onActivatePairing: (DailyPairing) -> Unit,
     onToggleFavorite: (DailyPairing) -> Unit,
-    onDeletePairing: (DailyPairing) -> Unit
+    onDeletePairing: (DailyPairing) -> Unit,
+    onShowSnackbar: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showSavedOnly by remember { mutableStateOf(false) }
+
+    // Isolated share-as-GIF state (does not touch ViewModel or archive persistence)
+    var sharingPairing by remember { mutableStateOf<DailyPairing?>(null) }
+    var shareAspectRatio by remember { mutableStateOf(GifAspectRatio.STORY_9_16) }
+    var shareProgress by remember {
+        mutableStateOf(GifRenderProgress(0f, "Preparing moving canvas..."))
+    }
+    var shareJob by remember { mutableStateOf<Job?>(null) }
+    var shareGeneration by remember { mutableStateOf(0) }
+
+    DisposableEffect(Unit) {
+        onDispose { shareJob?.cancel() }
+    }
+
+    fun startShareAsGif(
+        pairing: DailyPairing,
+        aspectRatio: GifAspectRatio = shareAspectRatio
+    ) {
+        val currentGen = shareGeneration + 1
+        shareGeneration = currentGen
+        shareJob?.cancel()
+        shareAspectRatio = aspectRatio
+        sharingPairing = pairing
+        shareProgress = GifRenderProgress(0.02f, "Preparing ${aspectRatio.shortLabel}...")
+        shareJob = scope.launch {
+            try {
+                val gifFile = ArchiveGifShareHelper.generateAnimatedGifFile(
+                    context = context,
+                    pairing = pairing,
+                    settings = uiState.settings,
+                    aspectRatio = aspectRatio,
+                    onProgress = { progress ->
+                        scope.launch(Dispatchers.Main.immediate) {
+                            if (shareGeneration == currentGen) {
+                                shareProgress = progress
+                            }
+                        }
+                    }
+                )
+                withContext(Dispatchers.Main) {
+                    if (shareGeneration != currentGen) return@withContext
+                    sharingPairing = null
+                    val outcome = ArchiveGifShareHelper.shareOrSaveFallback(
+                        context = context,
+                        gifFile = gifFile,
+                        pairing = pairing
+                    )
+                    if (outcome is ShareGifOutcome.SavedFallback) {
+                        onShowSnackbar("GIF saved! Ready to share.")
+                    }
+                }
+            } catch (_: CancellationException) {
+                // User cancelled or switched aspect ratio smoothly
+                if (shareGeneration == currentGen) {
+                    sharingPairing = null
+                }
+            } catch (_: Exception) {
+                if (shareGeneration == currentGen) {
+                    sharingPairing = null
+                    onShowSnackbar("Could not create moving GIF right now. Please try again.")
+                }
+            } finally {
+                if (shareGeneration == currentGen) {
+                    shareJob = null
+                }
+            }
+        }
+    }
 
     val visiblePairings = remember(uiState.pairings, showSavedOnly) {
         if (showSavedOnly) uiState.pairings.filter { it.favorite } else uiState.pairings
@@ -196,6 +280,7 @@ fun ArchiveScreen(
                     ArchivePairingCard(
                         pairing = pairing,
                         onActivate = { onActivatePairing(pairing) },
+                        onShare = { startShareAsGif(pairing) },
                         onToggleFavorite = { onToggleFavorite(pairing) },
                         onDelete = { onDeletePairing(pairing) }
                     )
@@ -203,12 +288,30 @@ fun ArchiveScreen(
             }
         }
     }
+
+    val activeShare = sharingPairing
+    if (activeShare != null) {
+        ShareArchiveGifDialog(
+            verseReference = activeShare.verseReference,
+            aspectRatio = shareAspectRatio,
+            progress = shareProgress,
+            onSelectAspectRatio = { newRatio ->
+                startShareAsGif(activeShare, newRatio)
+            },
+            onCancel = {
+                shareJob?.cancel()
+                shareJob = null
+                sharingPairing = null
+            }
+        )
+    }
 }
 
 @Composable
 private fun ArchivePairingCard(
     pairing: DailyPairing,
     onActivate: () -> Unit,
+    onShare: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -377,6 +480,16 @@ private fun ArchivePairingCard(
                     }
 
                     Row {
+                        IconButton(
+                            onClick = onShare,
+                            modifier = Modifier.testTag("archive_share_button_${pairing.id.ifBlank { pairing.combinationKey }}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Share animated GIF",
+                                tint = palette.accentColor
+                            )
+                        }
                         IconButton(onClick = onToggleFavorite) {
                             Icon(
                                 imageVector = if (pairing.favorite) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,

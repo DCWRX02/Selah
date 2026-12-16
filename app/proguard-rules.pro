@@ -131,3 +131,4 @@
 -keep class com.example.scheduler.OfflineRotationVault { *; }
 -keep class com.example.data.firebase.AppCheckConfigKt { *; }
 -keep class com.example.wallpaper.MovingWallpaperCanvasKt { *; }
+-keep class com.example.share.** { *; }

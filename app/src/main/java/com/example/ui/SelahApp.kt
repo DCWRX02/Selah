@@ -324,7 +324,8 @@ private fun SelahTabContent(
                 onNavigateToTab(SelahTab.TODAY)
             },
             onToggleFavorite = { viewModel.toggleFavorite(it) },
-            onDeletePairing = { viewModel.deletePairing(it) }
+            onDeletePairing = { viewModel.deletePairing(it) },
+            onShowSnackbar = onShowSnackbar
         )
     }
 }
