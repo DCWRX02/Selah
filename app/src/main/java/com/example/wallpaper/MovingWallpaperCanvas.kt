@@ -18,6 +18,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -112,48 +113,222 @@ fun MovingWallpaperCanvas(
                         colors = listOf(palette.topColor, palette.midColor, palette.bottomColor)
                     )
                 )
-                if (scene == WallpaperScene.CELESTIAL_AURORA) {
-                    for (band in 0..2) {
-                        val path = Path()
-                        val baseY = h * (0.22f + band * 0.12f)
-                        path.moveTo(0f, baseY)
-                        val steps = 18
-                        for (i in 0..steps) {
-                            val x = w * i / steps
-                            val wave = sin(elapsedSec * (0.5f + band * 0.14f) + i * 0.55f + band * 1.3f) * h * 0.055f
-                            path.lineTo(x, baseY + wave)
+                when (scene) {
+                    WallpaperScene.CELESTIAL_AURORA -> {
+                        for (band in 0..2) {
+                            val path = Path()
+                            val baseY = h * (0.22f + band * 0.12f)
+                            path.moveTo(0f, baseY)
+                            val steps = 18
+                            for (i in 0..steps) {
+                                val x = w * i / steps
+                                val wave = sin(elapsedSec * (0.5f + band * 0.14f) + i * 0.55f + band * 1.3f) * h * 0.055f
+                                path.lineTo(x, baseY + wave)
+                            }
+                            path.lineTo(w, baseY + h * 0.17f)
+                            path.lineTo(0f, baseY + h * 0.17f)
+                            path.close()
+                            drawPath(
+                                path = path,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        palette.accentColor.copy(alpha = 0.24f - band * 0.05f),
+                                        Color.Transparent
+                                    ),
+                                    startY = baseY - h * 0.05f,
+                                    endY = baseY + h * 0.18f
+                                )
+                            )
                         }
-                        path.lineTo(w, baseY + h * 0.17f)
-                        path.lineTo(0f, baseY + h * 0.17f)
-                        path.close()
-                        drawPath(
-                            path = path,
-                            brush = Brush.verticalGradient(
+                    }
+
+                    WallpaperScene.QUIET_PINES -> {
+                        // Soft twilight mist glow behind the distant ridge
+                        val mistGlowCenter = Offset(
+                            x = w * (0.5f + 0.05f * sin(elapsedSec * 0.10f)),
+                            y = h * 0.58f
+                        )
+                        drawRect(
+                            brush = Brush.radialGradient(
                                 colors = listOf(
-                                    palette.accentColor.copy(alpha = 0.24f - band * 0.05f),
+                                    palette.accentColor.copy(alpha = 0.26f),
+                                    palette.midColor.copy(alpha = 0.14f),
                                     Color.Transparent
                                 ),
-                                startY = baseY - h * 0.05f,
-                                endY = baseY + h * 0.18f
+                                center = mistGlowCenter,
+                                radius = maxOf(w, h) * 0.58f
+                            )
+                        )
+
+                        // Three receding evergreen ridge silhouettes separated by slow mountain fog
+                        val ridgeHeights = floatArrayOf(0.64f, 0.74f, 0.85f)
+                        val ridgeAlphas = floatArrayOf(0.46f, 0.68f, 0.90f)
+                        for (layer in 0..2) {
+                            val baseY = h * ridgeHeights[layer]
+                            val ridgePath = Path()
+                            ridgePath.moveTo(0f, h)
+                            ridgePath.lineTo(0f, baseY + h * 0.02f)
+
+                            val segments = 14 + layer * 4
+                            val stepW = w / segments
+                            for (s in 0 until segments) {
+                                val x0 = s * stepW
+                                val xMid = x0 + stepW * 0.5f
+                                val x1 = x0 + stepW
+                                val macroCurve = sin(s * 0.52f + layer * 2.1f) * h * (0.036f - layer * 0.006f)
+                                val spire = ((s * 7 + layer * 5) % 4) * h * 0.0055f
+                                val peakY = baseY + macroCurve - spire
+                                val valleyY = baseY + macroCurve + h * 0.011f
+                                ridgePath.cubicTo(
+                                    x0 + stepW * 0.24f, valleyY,
+                                    xMid - stepW * 0.18f, peakY,
+                                    xMid, peakY
+                                )
+                                ridgePath.cubicTo(
+                                    xMid + stepW * 0.18f, peakY,
+                                    x1 - stepW * 0.22f, valleyY,
+                                    x1, valleyY
+                                )
+                            }
+                            ridgePath.lineTo(w, h)
+                            ridgePath.close()
+
+                            val ridgeBaseColor = if (layer == 0) palette.midColor else palette.bottomColor
+                            drawPath(
+                                path = ridgePath,
+                                color = ridgeBaseColor.copy(alpha = ridgeAlphas[layer])
+                            )
+
+                            // Translucent drifting fog ribbon woven between ridges
+                            if (layer < 2) {
+                                val fogX = w * (0.5f + 0.18f * sin(elapsedSec * (0.14f + layer * 0.05f) + layer * 2.0f))
+                                val fogY = baseY + h * 0.065f
+                                drawOval(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            Color(0xFFF2F0EA).copy(alpha = 0.13f - layer * 0.02f),
+                                            Color.Transparent
+                                        ),
+                                        center = Offset(fogX, fogY),
+                                        radius = w * 0.85f
+                                    ),
+                                    topLeft = Offset(fogX - w * 0.85f, fogY - h * 0.09f),
+                                    size = Size(w * 1.7f, h * 0.18f)
+                                )
+                            }
+                        }
+                    }
+
+                    WallpaperScene.MOONLIT_RIDGE -> {
+                        val moonX = w * 0.74f
+                        val moonY = h * 0.19f
+                        val moonR = min(w, h) * 0.052f
+
+                        // Soft moonlight halo
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    palette.accentColor.copy(alpha = 0.26f),
+                                    palette.accentColor.copy(alpha = 0.08f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(moonX, moonY),
+                                radius = moonR * 4.4f
+                            ),
+                            center = Offset(moonX, moonY),
+                            radius = moonR * 4.4f
+                        )
+                        // Soft crescent moon disc
+                        drawCircle(
+                            color = Color(0xFFF7F4EC).copy(alpha = 0.84f),
+                            radius = moonR,
+                            center = Offset(moonX, moonY)
+                        )
+                        drawCircle(
+                            color = palette.topColor.copy(alpha = 0.96f),
+                            radius = moonR * 0.88f,
+                            center = Offset(moonX - moonR * 0.34f, moonY - moonR * 0.12f)
+                        )
+
+                        // Gentle drifting high-altitude cloud bands
+                        for (band in 0..2) {
+                            val cx = w * (0.5f + 0.20f * sin(elapsedSec * (0.11f + band * 0.03f) + band * 1.9f))
+                            val cy = h * (0.27f + band * 0.11f)
+                            drawOval(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        palette.accentColor.copy(alpha = 0.11f - band * 0.015f),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(cx, cy),
+                                    radius = w * 0.72f
+                                ),
+                                topLeft = Offset(cx - w * 0.72f, cy - h * 0.048f),
+                                size = Size(w * 1.44f, h * 0.096f)
+                            )
+                        }
+
+                        // Subtle horizon rim light behind twin ridge silhouettes
+                        val rimCenter = Offset(w * 0.52f, h * 0.74f)
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    palette.accentColor.copy(alpha = 0.24f),
+                                    Color.Transparent
+                                ),
+                                center = rimCenter,
+                                radius = maxOf(w, h) * 0.52f
+                            )
+                        )
+
+                        val farRidge = Path().apply {
+                            moveTo(0f, h)
+                            lineTo(0f, h * 0.75f)
+                            cubicTo(w * 0.24f, h * 0.67f, w * 0.44f, h * 0.77f, w * 0.66f, h * 0.71f)
+                            cubicTo(w * 0.82f, h * 0.67f, w * 0.92f, h * 0.72f, w, h * 0.74f)
+                            lineTo(w, h)
+                            close()
+                        }
+                        drawPath(path = farRidge, color = palette.midColor.copy(alpha = 0.58f))
+
+                        val rimStroke = Path().apply {
+                            moveTo(0f, h * 0.75f)
+                            cubicTo(w * 0.24f, h * 0.67f, w * 0.44f, h * 0.77f, w * 0.66f, h * 0.71f)
+                            cubicTo(w * 0.82f, h * 0.67f, w * 0.92f, h * 0.72f, w, h * 0.74f)
+                        }
+                        drawPath(
+                            path = rimStroke,
+                            color = palette.accentColor.copy(alpha = 0.24f),
+                            style = Stroke(width = 1.6f)
+                        )
+
+                        val nearRidge = Path().apply {
+                            moveTo(0f, h)
+                            lineTo(0f, h * 0.84f)
+                            cubicTo(w * 0.28f, h * 0.79f, w * 0.58f, h * 0.88f, w, h * 0.80f)
+                            lineTo(w, h)
+                            close()
+                        }
+                        drawPath(path = nearRidge, color = palette.bottomColor.copy(alpha = 0.92f))
+                    }
+
+                    else -> {
+                        val glowCenter = Offset(
+                            x = w * (0.5f + 0.07f * sin(elapsedSec * 0.15f)),
+                            y = h * 0.62f
+                        )
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    palette.accentColor.copy(alpha = 0.48f),
+                                    palette.midColor.copy(alpha = 0.28f),
+                                    Color.Transparent
+                                ),
+                                center = glowCenter,
+                                radius = maxOf(w, h) * 0.65f
                             )
                         )
                     }
-                } else {
-                    val glowCenter = Offset(
-                        x = w * (0.5f + 0.07f * sin(elapsedSec * 0.15f)),
-                        y = h * 0.62f
-                    )
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                palette.accentColor.copy(alpha = 0.48f),
-                                palette.midColor.copy(alpha = 0.28f),
-                                Color.Transparent
-                            ),
-                            center = glowCenter,
-                            radius = maxOf(w, h) * 0.65f
-                        )
-                    )
                 }
             }
 
@@ -297,6 +472,104 @@ fun MovingWallpaperCanvas(
                                 size = Size(r * 2f, r * 0.84f)
                             )
                         }
+                    }
+                }
+
+                MotionStyle.RISING_EMBERS -> {
+                    particles.take(20).forEach { p ->
+                        val prog = (p.yRatio - elapsedSec * p.speed * 0.72f) % 1f
+                        val yNorm = if (prog < 0f) prog + 1f else prog
+                        val y = yNorm * h
+                        val sway = sin(elapsedSec * 1.15f + p.phase) * 0.024f +
+                            cos(elapsedSec * 0.65f + p.phase * 1.4f) * 0.012f
+                        val x = (p.xRatio + sway) * w
+                        val fadeOut = (yNorm / 0.85f).coerceIn(0f, 1f) * ((1f - yNorm) / 0.14f).coerceIn(0f, 1f)
+                        val flicker = 0.55f + 0.45f * (sin(elapsedSec * 3.0f + p.phase) * 0.5f + 0.5f)
+                        val sparkAlpha = (0.78f * fadeOut * flicker).coerceIn(0f, 0.85f)
+                        val rad = (p.sizeDp * 1.15f) * densityScale
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFFFFE2A8).copy(alpha = sparkAlpha),
+                                    Color(0xFFFF9B4A).copy(alpha = sparkAlpha * 0.45f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(x, y),
+                                radius = rad * 2.4f
+                            ),
+                            center = Offset(x, y),
+                            radius = rad * 2.4f
+                        )
+                    }
+                }
+
+                MotionStyle.GENTLE_SNOWFALL -> {
+                    particles.take(36).forEachIndexed { idx, p ->
+                        val depth = idx % 3 // 0 = far, 1 = mid, 2 = near
+                        val speedFactor = 0.42f + depth * 0.24f
+                        val yNorm = (p.yRatio + elapsedSec * p.speed * speedFactor) % 1f
+                        val y = yNorm * h
+                        val sway = sin(elapsedSec * (0.75f + depth * 0.2f) + p.phase) * (0.016f + depth * 0.008f)
+                        val x = ((p.xRatio + sway + 1f) % 1f) * w
+                        val flakeR = (1.15f + depth * 0.95f) * densityScale
+                        val alpha = 0.26f + depth * 0.16f
+                        drawCircle(
+                            color = Color(0xFFF8FAFF).copy(alpha = alpha),
+                            radius = flakeR,
+                            center = Offset(x, y)
+                        )
+                    }
+                }
+
+                MotionStyle.RAIN_STREAKS -> {
+                    particles.take(32).forEachIndexed { idx, p ->
+                        val speedFactor = 4.2f + (idx % 4) * 0.9f
+                        val yNorm = (p.yRatio + elapsedSec * p.speed * speedFactor) % 1f
+                        val y = yNorm * h
+                        val xNorm = (p.xRatio - yNorm * 0.14f + 1f) % 1f
+                        val x = xNorm * w
+                        val bottomFade = (1f - ((yNorm - 0.56f) / 0.44f).coerceIn(0f, 1f))
+                        val topFade = (yNorm / 0.08f).coerceIn(0f, 1f)
+                        val streakAlpha = (0.28f * bottomFade * topFade).coerceIn(0f, 0.34f)
+                        val len = (18f + (idx % 4) * 7f) * densityScale
+                        val end = Offset(x - len * 0.22f, y + len)
+                        drawLine(
+                            color = Color(0xFFE6EEFA).copy(alpha = streakAlpha),
+                            start = Offset(x, y),
+                            end = end,
+                            strokeWidth = 1.05f * densityScale,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+
+                MotionStyle.SUNBEAMS -> {
+                    for (shaft in 0..3) {
+                        val breathe = 0.055f + 0.045f * (sin(elapsedSec * 0.24f + shaft * 1.35f) * 0.5f + 0.5f)
+                        val drift = sin(elapsedSec * 0.12f + shaft * 1.1f) * w * 0.03f
+                        val topX = w * (0.08f + shaft * 0.24f) + drift
+                        val topW = w * (0.11f + (shaft % 2) * 0.04f)
+                        val bottomShift = w * 0.34f
+                        val bottomW = topW * 1.75f
+                        val shaftPath = Path().apply {
+                            moveTo(topX, 0f)
+                            lineTo(topX + topW, 0f)
+                            lineTo(topX + bottomShift + bottomW, h * 0.92f)
+                            lineTo(topX + bottomShift, h * 0.92f)
+                            close()
+                        }
+                        drawPath(
+                            path = shaftPath,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    palette.accentColor.copy(alpha = breathe),
+                                    palette.accentColor.copy(alpha = breathe * 0.45f),
+                                    Color.Transparent
+                                ),
+                                startY = 0f,
+                                endY = h * 0.92f
+                            )
+                        )
                     }
                 }
             }

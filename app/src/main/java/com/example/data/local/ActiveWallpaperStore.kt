@@ -132,7 +132,8 @@ class ActiveWallpaperStore(context: Context) {
     fun saveActivePairing(
         pairing: DailyPairing,
         settings: UserSettings?,
-        markRotationNow: Boolean = false
+        markRotationNow: Boolean = false,
+        unsyncedLocalActive: Boolean = false
     ) {
         synchronized(STORE_LOCK) {
             val catalog = FullBibleCatalog.loadCatalogOrNull(appContext)
@@ -166,7 +167,7 @@ class ActiveWallpaperStore(context: Context) {
                 .putString(KEY_SCHEDULED_DATE, pairing.scheduledDate)
                 .putStringSet(KEY_SEEN_COMBINATIONS, updatedSeen)
                 .putInt(KEY_SHOWN_VERSE_COUNT, newShownCount)
-                .putBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, false)
+                .putBoolean(KEY_LOCAL_ACTIVE_UNSYNCED, unsyncedLocalActive)
                 .putLong(KEY_REVISION, now)
             if (markRotationNow) {
                 val interval = settings?.cycleIntervalEnum ?: getCycleInterval()

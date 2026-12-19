@@ -856,6 +856,33 @@ class SelahViewModel(
                 verticalAlignment = verticalAlignment
             )
 
+            val updatedPairing = if (canvasChanged) {
+                current.copy(
+                    id = "",
+                    combinationKey = newKey,
+                    sceneId = scene.name,
+                    motionStyle = motion.name,
+                    paletteId = palette.name,
+                    active = true,
+                    scheduledDate = SelahHelpers.todayIsoDate()
+                )
+            } else {
+                null
+            }
+
+            // Always apply immediately to local Live Wallpaper & Widget so local updates never
+            // stall or fail if background Firestore sync encounters a network or rules error.
+            if (updatedPairing != null) {
+                localStore.saveActivePairing(
+                    pairing = updatedPairing,
+                    settings = uiState.value.settings,
+                    markRotationNow = false,
+                    unsyncedLocalActive = true
+                )
+                _localCycleState.value = readLocalCycleState()
+            }
+            SelahWidgetProvider.refreshAllWidgets(appContext)
+
             val displayName = uiState.value.settings.displayName.ifBlank { defaultDisplayName }
             val typoRes = repository.updateTypographySettings(
                 userId = currentUserId,
@@ -868,26 +895,29 @@ class SelahViewModel(
                 contrastBacking = contrastBacking,
                 verticalAlignment = verticalAlignment
             )
+            typoRes.onFailure { err ->
+                Log.e(
+                    TAG,
+                    "Firestore sync failed while saving typography settings (font=${fontStyle.name}, color=${textColor.name}): ${err.message}",
+                    err
+                )
+            }
 
-            if (canvasChanged) {
+            if (updatedPairing != null) {
                 if (localStore.hasPendingBackgroundCycles()) {
                     BackgroundCycleArchiver.syncPendingCyclesToFirestore(appContext)
                 }
                 val activeIds = uiState.value.pairings
                     .filter { it.active && it.id.isNotBlank() && !isLocalPendingId(it.id) }
                     .map { it.id }
-                val updatedPairing = current.copy(
-                    id = "",
-                    combinationKey = newKey,
-                    sceneId = scene.name,
-                    motionStyle = motion.name,
-                    paletteId = palette.name,
-                    active = true,
-                    scheduledDate = SelahHelpers.todayIsoDate()
-                )
                 repository.saveNewActivePairing(currentUserId, updatedPairing, activeIds)
                     .onSuccess { saved ->
-                        localStore.saveActivePairing(saved, uiState.value.settings, markRotationNow = false)
+                        localStore.saveActivePairing(
+                            pairing = saved,
+                            settings = uiState.value.settings,
+                            markRotationNow = false,
+                            unsyncedLocalActive = false
+                        )
                         _localCycleState.value = readLocalCycleState()
                         SelahWidgetProvider.refreshAllWidgets(appContext)
                         _transientState.update {
@@ -895,19 +925,23 @@ class SelahViewModel(
                         }
                     }
                     .onFailure { err ->
+                        Log.e(
+                            TAG,
+                            "Firestore sync failed while saving Moving Canvas (scene=${scene.name}, motion=${motion.name}, palette=${palette.name}): ${err.message}",
+                            err
+                        )
                         _transientState.update {
-                            it.copy(errorMessage = err.localizedMessage ?: "Unable to update wallpaper style.")
+                            it.copy(statusMessage = "Applied to live wallpaper & widget (cloud archive sync failed — see logs).")
                         }
                     }
             } else {
-                SelahWidgetProvider.refreshAllWidgets(appContext)
                 typoRes.onSuccess {
                     _transientState.update {
                         it.copy(statusMessage = "Updated typography & layout on live wallpaper.")
                     }
-                }.onFailure { err ->
+                }.onFailure {
                     _transientState.update {
-                        it.copy(errorMessage = err.localizedMessage ?: "Unable to save text styling.")
+                        it.copy(statusMessage = "Applied typography to live wallpaper & widget (cloud sync failed).")
                     }
                 }
             }

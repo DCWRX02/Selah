@@ -44,7 +44,11 @@ service cloud.firestore {
         'CEDAR_DAWN',
         'OLIVE_HILLS',
         'CELESTIAL_AURORA',
-        'SACRED_HORIZON'
+        'SACRED_HORIZON',
+        'ALPINE_DUSK',
+        'DESERT_CANYON',
+        'QUIET_PINES',
+        'MOONLIT_RIDGE'
       ];
     }
 
@@ -55,7 +59,11 @@ service cloud.firestore {
         'MORNING_MIST',
         'STILL_WATERS',
         'LANTERN_GLOW',
-        'WIND_PETALS'
+        'WIND_PETALS',
+        'RISING_EMBERS',
+        'GENTLE_SNOWFALL',
+        'RAIN_STREAKS',
+        'SUNBEAMS'
       ];
     }
 
@@ -67,7 +75,11 @@ service cloud.firestore {
         'DESERT_TERRACOTTA',
         'ETHEREAL_LAVENDER',
         'OBSIDIAN_BRONZE',
-        'MORNING_SKY'
+        'MORNING_SKY',
+        'ROSE_DUSK',
+        'AMBER_HEARTH',
+        'SLATE_VIOLET',
+        'PEWTER_MIST'
       ];
     }
 

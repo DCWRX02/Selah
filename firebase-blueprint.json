@@ -164,17 +164,17 @@
         },
         "sceneId": {
           "type": "string",
-          "enum": ["GOLDEN_VALLEY", "STARLIT_SEA", "CEDAR_DAWN", "OLIVE_HILLS", "CELESTIAL_AURORA", "SACRED_HORIZON"],
+          "enum": ["GOLDEN_VALLEY", "STARLIT_SEA", "CEDAR_DAWN", "OLIVE_HILLS", "CELESTIAL_AURORA", "SACRED_HORIZON", "ALPINE_DUSK", "DESERT_CANYON", "QUIET_PINES", "MOONLIT_RIDGE"],
           "description": "HD visual backdrop identifier."
         },
         "motionStyle": {
           "type": "string",
-          "enum": ["GOLDEN_MOTES", "CELESTIAL_STARS", "MORNING_MIST", "STILL_WATERS", "LANTERN_GLOW", "WIND_PETALS"],
+          "enum": ["GOLDEN_MOTES", "CELESTIAL_STARS", "MORNING_MIST", "STILL_WATERS", "LANTERN_GLOW", "WIND_PETALS", "RISING_EMBERS", "GENTLE_SNOWFALL", "RAIN_STREAKS", "SUNBEAMS"],
           "description": "Animated motion layer style."
         },
         "paletteId": {
           "type": "string",
-          "enum": ["DAWN_GOLD", "MIDNIGHT_SAPPHIRE", "CEDAR_SAGE", "DESERT_TERRACOTTA", "ETHEREAL_LAVENDER", "OBSIDIAN_BRONZE", "MORNING_SKY"],
+          "enum": ["DAWN_GOLD", "MIDNIGHT_SAPPHIRE", "CEDAR_SAGE", "DESERT_TERRACOTTA", "ETHEREAL_LAVENDER", "OBSIDIAN_BRONZE", "MORNING_SKY", "ROSE_DUSK", "AMBER_HEARTH", "SLATE_VIOLET", "PEWTER_MIST"],
           "description": "Atmospheric color grading palette."
         },
         "favorite": {

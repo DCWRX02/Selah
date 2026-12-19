@@ -54,6 +54,26 @@ enum class WallpaperScene(
         displayName = "Sacred Horizon",
         subtitle = "Radiant dawn glow & drifting skies",
         drawableRes = null
+    ),
+    ALPINE_DUSK(
+        displayName = "Alpine Dusk",
+        subtitle = "Snow-dusted peaks in soft twilight",
+        drawableRes = R.drawable.bg_alpine_dusk_1797692739623
+    ),
+    DESERT_CANYON(
+        displayName = "Desert Canyon",
+        subtitle = "Sandstone ridges & amber twilight",
+        drawableRes = R.drawable.bg_desert_canyon_1797692740982
+    ),
+    QUIET_PINES(
+        displayName = "Quiet Pines",
+        subtitle = "Layered evergreen ridges in mountain fog",
+        drawableRes = null
+    ),
+    MOONLIT_RIDGE(
+        displayName = "Moonlit Ridge",
+        subtitle = "Crescent moon & drifting twilight clouds",
+        drawableRes = null
     );
 
     companion object {
@@ -71,7 +91,11 @@ enum class MotionStyle(
     MORNING_MIST("Morning Mist", "Flowing translucent valley haze"),
     STILL_WATERS("Still Waters", "Concentric light ripples & shimmer"),
     LANTERN_GLOW("Lantern Glow", "Warm floating amber bokeh orbs"),
-    WIND_PETALS("Gentle Breeze", "Drifting golden leaves & light traces");
+    WIND_PETALS("Gentle Breeze", "Drifting golden leaves & light traces"),
+    RISING_EMBERS("Rising Embers", "Sparse warm sparks drifting gently upward"),
+    GENTLE_SNOWFALL("Gentle Snowfall", "Multi-depth soft flakes with light sway"),
+    RAIN_STREAKS("Rain Streaks", "Delicate angled evening rain streaks"),
+    SUNBEAMS("Sunbeams", "Slow breathing diagonal volumetric shafts");
 
     companion object {
         fun fromRaw(raw: String?): MotionStyle =
@@ -136,6 +160,34 @@ enum class WallpaperPalette(
         bottomColorHex = 0xFFF3E7D2,
         accentHex = 0xFF1B4978,
         isBright = true
+    ),
+    ROSE_DUSK(
+        displayName = "Rose Dusk",
+        topColorHex = 0xFF1F131E,
+        midColorHex = 0xFF442537,
+        bottomColorHex = 0xFF130B14,
+        accentHex = 0xFFE5A4B4
+    ),
+    AMBER_HEARTH(
+        displayName = "Amber Hearth",
+        topColorHex = 0xFF1E130D,
+        midColorHex = 0xFF4A2B18,
+        bottomColorHex = 0xFF120B08,
+        accentHex = 0xFFE09155
+    ),
+    SLATE_VIOLET(
+        displayName = "Slate Violet",
+        topColorHex = 0xFF131625,
+        midColorHex = 0xFF282C46,
+        bottomColorHex = 0xFF0B0D18,
+        accentHex = 0xFFA5AEDB
+    ),
+    PEWTER_MIST(
+        displayName = "Pewter Mist",
+        topColorHex = 0xFF15181D,
+        midColorHex = 0xFF2D323A,
+        bottomColorHex = 0xFF0E1014,
+        accentHex = 0xFFD9D5CC
     );
 
     val topColor: Color get() = Color(topColorHex)
@@ -440,6 +492,26 @@ object WallpaperStyleMatcher {
             } else {
                 VerseFontStyle.SANS_SERIF
             }
+            WallpaperScene.ALPINE_DUSK -> if (motion == MotionStyle.GENTLE_SNOWFALL) {
+                VerseFontStyle.SANS_SERIF
+            } else {
+                VerseFontStyle.SERIF
+            }
+            WallpaperScene.DESERT_CANYON -> if (palette == WallpaperPalette.AMBER_HEARTH || palette == WallpaperPalette.DESERT_TERRACOTTA) {
+                VerseFontStyle.CLASSIC_DISPLAY
+            } else {
+                VerseFontStyle.SERIF
+            }
+            WallpaperScene.QUIET_PINES -> if (motion == MotionStyle.MORNING_MIST || motion == MotionStyle.RAIN_STREAKS) {
+                VerseFontStyle.SCRIPT
+            } else {
+                VerseFontStyle.SERIF
+            }
+            WallpaperScene.MOONLIT_RIDGE -> if (palette == WallpaperPalette.SLATE_VIOLET || palette == WallpaperPalette.MIDNIGHT_SAPPHIRE) {
+                VerseFontStyle.CLASSIC_DISPLAY
+            } else {
+                VerseFontStyle.SANS_SERIF
+            }
         }
     }
 
@@ -463,10 +535,14 @@ object WallpaperStyleMatcher {
             return when (scene) {
                 WallpaperScene.SACRED_HORIZON,
                 WallpaperScene.STARLIT_SEA,
-                WallpaperScene.CELESTIAL_AURORA -> VerseTextColor.DEEP_NAVY
+                WallpaperScene.CELESTIAL_AURORA,
+                WallpaperScene.ALPINE_DUSK,
+                WallpaperScene.MOONLIT_RIDGE -> VerseTextColor.DEEP_NAVY
                 WallpaperScene.GOLDEN_VALLEY,
                 WallpaperScene.CEDAR_DAWN,
-                WallpaperScene.OLIVE_HILLS -> VerseTextColor.CHARCOAL_INK
+                WallpaperScene.OLIVE_HILLS,
+                WallpaperScene.DESERT_CANYON,
+                WallpaperScene.QUIET_PINES -> VerseTextColor.CHARCOAL_INK
             }
         }
 
@@ -499,6 +575,22 @@ object WallpaperStyleMatcher {
             }
             WallpaperPalette.ETHEREAL_LAVENDER -> VerseTextColor.PURE_WHITE
             WallpaperPalette.MORNING_SKY -> VerseTextColor.WARM_IVORY // When placed on dark scrim/halo
+            WallpaperPalette.ROSE_DUSK -> when (scene) {
+                WallpaperScene.MOONLIT_RIDGE,
+                WallpaperScene.ALPINE_DUSK -> VerseTextColor.ROSE_QUARTZ
+                else -> VerseTextColor.WARM_IVORY
+            }
+            WallpaperPalette.AMBER_HEARTH -> when (scene) {
+                WallpaperScene.DESERT_CANYON,
+                WallpaperScene.SACRED_HORIZON -> VerseTextColor.SUNLIT_GOLD
+                else -> VerseTextColor.WARM_IVORY
+            }
+            WallpaperPalette.SLATE_VIOLET -> when (scene) {
+                WallpaperScene.MOONLIT_RIDGE,
+                WallpaperScene.CELESTIAL_AURORA -> VerseTextColor.SOFT_SKY
+                else -> VerseTextColor.PURE_WHITE
+            }
+            WallpaperPalette.PEWTER_MIST -> VerseTextColor.WARM_IVORY
         }
     }
 
@@ -537,6 +629,10 @@ object WallpaperStyleMatcher {
                 WallpaperPalette.DESERT_TERRACOTTA -> 0xE0160809L
                 WallpaperPalette.ETHEREAL_LAVENDER -> 0xE609061AL
                 WallpaperPalette.MORNING_SKY -> 0xDF0B1B30L
+                WallpaperPalette.ROSE_DUSK -> 0xE2160912L
+                WallpaperPalette.AMBER_HEARTH -> 0xE2160A05L
+                WallpaperPalette.SLATE_VIOLET -> 0xE6080A18L
+                WallpaperPalette.PEWTER_MIST -> 0xE4090B0EL
             }
         }
 

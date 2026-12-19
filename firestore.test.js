@@ -279,12 +279,42 @@ test("Owner can create, list, bookmark, activate, and delete DailyPairings; reje
     })
   );
 
-  // Reject invalid sceneId enum
+  // Reject invalid sceneId / motionStyle / paletteId enums
   await assertFails(
     pairingsCol
       .doc("pair_003")
       .set(validPairing(ALICE_UID, created, { sceneId: "INVALID_SCENE" }))
   );
+  await assertFails(
+    pairingsCol
+      .doc("pair_004")
+      .set(validPairing(ALICE_UID, created, { motionStyle: "INVALID_MOTION" }))
+  );
+  await assertFails(
+    pairingsCol
+      .doc("pair_005")
+      .set(validPairing(ALICE_UID, created, { paletteId: "INVALID_PALETTE" }))
+  );
+
+  // All 12 newly added Moving Canvas options succeed
+  const expandedCombos = [
+    { id: "pair_new_1", sceneId: "ALPINE_DUSK", motionStyle: "RISING_EMBERS", paletteId: "ROSE_DUSK" },
+    { id: "pair_new_2", sceneId: "DESERT_CANYON", motionStyle: "GENTLE_SNOWFALL", paletteId: "AMBER_HEARTH" },
+    { id: "pair_new_3", sceneId: "QUIET_PINES", motionStyle: "RAIN_STREAKS", paletteId: "SLATE_VIOLET" },
+    { id: "pair_new_4", sceneId: "MOONLIT_RIDGE", motionStyle: "SUNBEAMS", paletteId: "PEWTER_MIST" },
+  ];
+  for (const combo of expandedCombos) {
+    await assertSucceeds(
+      pairingsCol.doc(combo.id).set(
+        validPairing(ALICE_UID, created, {
+          combinationKey: `isaiah_41_10__${combo.sceneId.toLowerCase()}__${combo.motionStyle.toLowerCase()}__${combo.paletteId.toLowerCase()}`,
+          sceneId: combo.sceneId,
+          motionStyle: combo.motionStyle,
+          paletteId: combo.paletteId,
+        })
+      )
+    );
+  }
 
   // Delete own pairing succeeds
   await assertSucceeds(pairingsCol.doc("pair_001").delete());

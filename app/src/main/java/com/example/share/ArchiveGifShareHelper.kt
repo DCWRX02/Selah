@@ -585,40 +585,204 @@ object ArchiveGifShareHelper {
             scrimPaint.shader = null
 
             val accent = palette.accentHex.toInt()
-            if (scene == WallpaperScene.CELESTIAL_AURORA) {
-                for (band in 0..2) {
-                    val path = Path()
-                    val baseY = h * (0.24f + band * 0.12f)
-                    path.moveTo(0f, baseY)
-                    val steps = 16
-                    for (i in 0..steps) {
-                        val x = w * i / steps
-                        val wave = sin(theta + i * 0.55f + band * 1.4f) * h * 0.032f
-                        path.lineTo(x, baseY + wave)
+            when (scene) {
+                WallpaperScene.CELESTIAL_AURORA -> {
+                    for (band in 0..2) {
+                        val path = Path()
+                        val baseY = h * (0.24f + band * 0.12f)
+                        path.moveTo(0f, baseY)
+                        val steps = 16
+                        for (i in 0..steps) {
+                            val x = w * i / steps
+                            val wave = sin(theta + i * 0.55f + band * 1.4f) * h * 0.032f
+                            path.lineTo(x, baseY + wave)
+                        }
+                        path.lineTo(w, baseY + h * 0.16f)
+                        path.lineTo(0f, baseY + h * 0.16f)
+                        path.close()
+                        fxPaint.style = Paint.Style.FILL
+                        fxPaint.color = Color.argb(48 - band * 9, Color.red(accent), Color.green(accent), Color.blue(accent))
+                        canvas.drawPath(path, fxPaint)
                     }
-                    path.lineTo(w, baseY + h * 0.16f)
-                    path.lineTo(0f, baseY + h * 0.16f)
-                    path.close()
-                    fxPaint.style = Paint.Style.FILL
-                    fxPaint.color = Color.argb(48 - band * 9, Color.red(accent), Color.green(accent), Color.blue(accent))
-                    canvas.drawPath(path, fxPaint)
                 }
-            } else {
-                val sunX = w * (0.5f + 0.028f * sin(theta))
-                val sunY = h * (0.62f + 0.012f * cos(theta))
-                fxPaint.style = Paint.Style.FILL
-                fxPaint.shader = RadialGradient(
-                    sunX, sunY, max(w, h) * 0.68f,
-                    intArrayOf(
-                        Color.argb(122, Color.red(accent), Color.green(accent), Color.blue(accent)),
-                        Color.argb(38, Color.red(accent), Color.green(accent), Color.blue(accent)),
-                        Color.TRANSPARENT
-                    ),
-                    floatArrayOf(0f, 0.42f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-                canvas.drawRect(0f, 0f, w, h, fxPaint)
-                fxPaint.shader = null
+
+                WallpaperScene.QUIET_PINES -> {
+                    val glowX = w * (0.5f + 0.03f * sin(theta))
+                    val glowY = h * 0.58f
+                    fxPaint.style = Paint.Style.FILL
+                    fxPaint.shader = RadialGradient(
+                        glowX, glowY, max(w, h) * 0.58f,
+                        intArrayOf(
+                            Color.argb(66, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                            Color.TRANSPARENT
+                        ),
+                        floatArrayOf(0f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRect(0f, 0f, w, h, fxPaint)
+                    fxPaint.shader = null
+
+                    val ridgeHeights = floatArrayOf(0.64f, 0.74f, 0.85f)
+                    val ridgeAlphas = intArrayOf(118, 174, 230)
+                    for (layer in 0..2) {
+                        val baseY = h * ridgeHeights[layer]
+                        val ridgePath = Path()
+                        ridgePath.moveTo(0f, h)
+                        ridgePath.lineTo(0f, baseY + h * 0.02f)
+
+                        val segments = 14 + layer * 4
+                        val stepW = w / segments
+                        for (s in 0 until segments) {
+                            val x0 = s * stepW
+                            val xMid = x0 + stepW * 0.5f
+                            val x1 = x0 + stepW
+                            val macroCurve = sin(s * 0.52f + layer * 2.1f) * h * (0.036f - layer * 0.006f)
+                            val spire = ((s * 7 + layer * 5) % 4) * h * 0.0055f
+                            val peakY = baseY + macroCurve - spire
+                            val valleyY = baseY + macroCurve + h * 0.011f
+                            ridgePath.cubicTo(
+                                x0 + stepW * 0.24f, valleyY,
+                                xMid - stepW * 0.18f, peakY,
+                                xMid, peakY
+                            )
+                            ridgePath.cubicTo(
+                                xMid + stepW * 0.18f, peakY,
+                                x1 - stepW * 0.22f, valleyY,
+                                x1, valleyY
+                            )
+                        }
+                        ridgePath.lineTo(w, h)
+                        ridgePath.close()
+
+                        val baseColor = if (layer == 0) palette.midColorHex.toInt() else palette.bottomColorHex.toInt()
+                        fxPaint.style = Paint.Style.FILL
+                        fxPaint.shader = null
+                        fxPaint.color = applyAlpha(baseColor, ridgeAlphas[layer])
+                        canvas.drawPath(ridgePath, fxPaint)
+
+                        if (layer < 2) {
+                            val fogX = w * (0.5f + 0.09f * sin(theta + layer * 2.0f))
+                            val fogY = baseY + h * 0.065f
+                            fxPaint.shader = RadialGradient(
+                                fogX, fogY, w * 0.85f,
+                                Color.argb(34 - layer * 6, 242, 240, 234),
+                                Color.TRANSPARENT,
+                                Shader.TileMode.CLAMP
+                            )
+                            canvas.drawOval(
+                                fogX - w * 0.85f,
+                                fogY - h * 0.09f,
+                                fogX + w * 0.85f,
+                                fogY + h * 0.09f,
+                                fxPaint
+                            )
+                            fxPaint.shader = null
+                        }
+                    }
+                }
+
+                WallpaperScene.MOONLIT_RIDGE -> {
+                    val moonX = w * 0.74f
+                    val moonY = h * 0.19f
+                    val moonR = min(w, h) * 0.052f
+
+                    fxPaint.style = Paint.Style.FILL
+                    fxPaint.shader = RadialGradient(
+                        moonX, moonY, moonR * 4.4f,
+                        intArrayOf(
+                            Color.argb(68, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                            Color.argb(20, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                            Color.TRANSPARENT
+                        ),
+                        floatArrayOf(0f, 0.45f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawCircle(moonX, moonY, moonR * 4.4f, fxPaint)
+                    fxPaint.shader = null
+
+                    fxPaint.color = Color.argb(214, 247, 244, 236)
+                    canvas.drawCircle(moonX, moonY, moonR, fxPaint)
+                    fxPaint.color = applyAlpha(palette.topColorHex.toInt(), 245)
+                    canvas.drawCircle(moonX - moonR * 0.34f, moonY - moonR * 0.12f, moonR * 0.88f, fxPaint)
+
+                    for (band in 0..2) {
+                        val cx = w * (0.5f + 0.09f * sin(theta + band * 1.9f))
+                        val cy = h * (0.27f + band * 0.11f)
+                        fxPaint.shader = RadialGradient(
+                            cx, cy, w * 0.72f,
+                            Color.argb(28 - band * 4, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                            Color.TRANSPARENT,
+                            Shader.TileMode.CLAMP
+                        )
+                        canvas.drawOval(
+                            cx - w * 0.72f,
+                            cy - h * 0.048f,
+                            cx + w * 0.72f,
+                            cy + h * 0.048f,
+                            fxPaint
+                        )
+                    }
+                    fxPaint.shader = null
+
+                    fxPaint.shader = RadialGradient(
+                        w * 0.52f, h * 0.74f, max(w, h) * 0.52f,
+                        Color.argb(62, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                        Color.TRANSPARENT,
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRect(0f, 0f, w, h, fxPaint)
+                    fxPaint.shader = null
+
+                    val farRidge = Path().apply {
+                        moveTo(0f, h)
+                        lineTo(0f, h * 0.75f)
+                        cubicTo(w * 0.24f, h * 0.67f, w * 0.44f, h * 0.77f, w * 0.66f, h * 0.71f)
+                        cubicTo(w * 0.82f, h * 0.67f, w * 0.92f, h * 0.72f, w, h * 0.74f)
+                        lineTo(w, h)
+                        close()
+                    }
+                    fxPaint.color = applyAlpha(palette.midColorHex.toInt(), 148)
+                    canvas.drawPath(farRidge, fxPaint)
+
+                    val rimStroke = Path().apply {
+                        moveTo(0f, h * 0.75f)
+                        cubicTo(w * 0.24f, h * 0.67f, w * 0.44f, h * 0.77f, w * 0.66f, h * 0.71f)
+                        cubicTo(w * 0.82f, h * 0.67f, w * 0.92f, h * 0.72f, w, h * 0.74f)
+                    }
+                    fxPaint.style = Paint.Style.STROKE
+                    fxPaint.strokeWidth = 1.6f
+                    fxPaint.color = Color.argb(62, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    canvas.drawPath(rimStroke, fxPaint)
+
+                    val nearRidge = Path().apply {
+                        moveTo(0f, h)
+                        lineTo(0f, h * 0.84f)
+                        cubicTo(w * 0.28f, h * 0.79f, w * 0.58f, h * 0.88f, w, h * 0.80f)
+                        lineTo(w, h)
+                        close()
+                    }
+                    fxPaint.style = Paint.Style.FILL
+                    fxPaint.color = applyAlpha(palette.bottomColorHex.toInt(), 235)
+                    canvas.drawPath(nearRidge, fxPaint)
+                }
+
+                else -> {
+                    val sunX = w * (0.5f + 0.028f * sin(theta))
+                    val sunY = h * (0.62f + 0.012f * cos(theta))
+                    fxPaint.style = Paint.Style.FILL
+                    fxPaint.shader = RadialGradient(
+                        sunX, sunY, max(w, h) * 0.68f,
+                        intArrayOf(
+                            Color.argb(122, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                            Color.argb(38, Color.red(accent), Color.green(accent), Color.blue(accent)),
+                            Color.TRANSPARENT
+                        ),
+                        floatArrayOf(0f, 0.42f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRect(0f, 0f, w, h, fxPaint)
+                    fxPaint.shader = null
+                }
             }
         }
 
@@ -751,6 +915,100 @@ object ArchiveGifShareHelper {
                         canvas.drawOval(-size, -size * 0.45f, size, size * 0.45f, fxPaint)
                         canvas.restore()
                     }
+                }
+
+                MotionStyle.RISING_EMBERS -> {
+                    fxPaint.style = Paint.Style.FILL
+                    particles.take(20).forEach { p ->
+                        val phaseLoop = (loopProgress + p.phaseOffset) % 1f
+                        val envelope = sin(phaseLoop * PI).toFloat().coerceIn(0f, 1f)
+                        val y = ((p.yRatio - phaseLoop * 0.26f + 1f) % 1f) * h
+                        val x = (p.xRatio + 0.016f * sin(theta + p.phase)) * w
+                        val flicker = 0.60f + 0.40f * (sin(theta * 2f + p.phase) * 0.5f + 0.5f)
+                        val coreAlpha = (205f * envelope * flicker).toInt().coerceIn(0, 220)
+                        val glowAlpha = (95f * envelope * flicker).toInt().coerceIn(0, 120)
+                        val rad = (4.8f * p.radiusFactor) * (minDim / 400f)
+                        fxPaint.shader = RadialGradient(
+                            x, y, rad,
+                            intArrayOf(
+                                Color.argb(coreAlpha, 255, 226, 168),
+                                Color.argb(glowAlpha, 255, 155, 74),
+                                Color.TRANSPARENT
+                            ),
+                            floatArrayOf(0f, 0.45f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                        canvas.drawCircle(x, y, rad, fxPaint)
+                    }
+                    fxPaint.shader = null
+                }
+
+                MotionStyle.GENTLE_SNOWFALL -> {
+                    fxPaint.style = Paint.Style.FILL
+                    particles.take(36).forEachIndexed { idx, p ->
+                        val depth = idx % 3
+                        val phaseLoop = (loopProgress + p.phaseOffset) % 1f
+                        val envelope = sin(phaseLoop * PI).toFloat().coerceIn(0f, 1f)
+                        val travel = 0.18f + depth * 0.08f
+                        val y = ((p.yRatio + phaseLoop * travel) % 1f) * h
+                        val sway = sin(theta + p.phase) * (0.012f + depth * 0.006f)
+                        val x = ((p.xRatio + sway + 1f) % 1f) * w
+                        val flakeR = (1.35f + depth * 1.0f) * (minDim / 400f)
+                        val alpha = ((74 + depth * 40) * envelope).toInt().coerceIn(0, 210)
+                        fxPaint.color = Color.argb(alpha, 248, 250, 255)
+                        canvas.drawCircle(x, y, flakeR, fxPaint)
+                    }
+                }
+
+                MotionStyle.RAIN_STREAKS -> {
+                    fxPaint.style = Paint.Style.STROKE
+                    fxPaint.strokeCap = Paint.Cap.ROUND
+                    fxPaint.strokeWidth = 1.15f * (minDim / 400f)
+                    particles.take(32).forEachIndexed { idx, p ->
+                        val phaseLoop = (loopProgress + p.phaseOffset) % 1f
+                        val yNorm = ((p.yRatio + phaseLoop * 0.55f) % 1f)
+                        val y = yNorm * h
+                        val xNorm = (p.xRatio - phaseLoop * 0.12f + 1f) % 1f
+                        val x = xNorm * w
+                        val envelope = sin(phaseLoop * PI).toFloat().coerceIn(0f, 1f)
+                        val bottomFade = (1f - ((yNorm - 0.56f) / 0.44f).coerceIn(0f, 1f))
+                        val alpha = (78f * envelope * bottomFade).toInt().coerceIn(0, 95)
+                        val len = (18f + (idx % 4) * 6f) * (minDim / 400f)
+                        fxPaint.color = Color.argb(alpha, 230, 238, 250)
+                        canvas.drawLine(x, y, x - len * 0.22f, y + len, fxPaint)
+                    }
+                    fxPaint.style = Paint.Style.FILL
+                }
+
+                MotionStyle.SUNBEAMS -> {
+                    fxPaint.style = Paint.Style.FILL
+                    for (shaft in 0..3) {
+                        val breathe = 0.055f + 0.042f * (sin(theta + shaft * 1.35f) * 0.5f + 0.5f)
+                        val drift = sin(theta + shaft * 1.1f) * w * 0.022f
+                        val topX = w * (0.08f + shaft * 0.24f) + drift
+                        val topW = w * (0.11f + (shaft % 2) * 0.04f)
+                        val bottomShift = w * 0.34f
+                        val bottomW = topW * 1.75f
+                        val shaftPath = Path().apply {
+                            moveTo(topX, 0f)
+                            lineTo(topX + topW, 0f)
+                            lineTo(topX + bottomShift + bottomW, h * 0.92f)
+                            lineTo(topX + bottomShift, h * 0.92f)
+                            close()
+                        }
+                        fxPaint.shader = LinearGradient(
+                            0f, 0f, 0f, h * 0.92f,
+                            intArrayOf(
+                                Color.argb((breathe * 255f).toInt(), r, g, b),
+                                Color.argb((breathe * 115f).toInt(), r, g, b),
+                                Color.TRANSPARENT
+                            ),
+                            floatArrayOf(0f, 0.5f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                        canvas.drawPath(shaftPath, fxPaint)
+                    }
+                    fxPaint.shader = null
                 }
             }
         }
